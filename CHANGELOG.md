@@ -2,6 +2,16 @@
 
 All notable changes to this package. Generated from commit messages by [git-cliff](https://git-cliff.org).
 
+## [0.4.0] - 2026-12-03
+
+### Features
+
+- sync, rotate and verify GitHub environment secrets
+
+### Fixes
+
+- sync exits 1 when a GitHub target fails; verify and sync report each failing target and go on
+
 ## [0.3.1] - 2026-10-22
 
 ### Fixes

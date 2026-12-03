@@ -286,6 +286,17 @@ describe('GitHubCISecretStore', () => {
       expect(mockFetch.mock.calls[0][0]).toBe('https://api.github.com/repos/my-org/my-app/environments/prod%20deploy%2Feu')
     })
 
+    it('looks an environment up per repository: one found in one repository says nothing about another', async () => {
+      mockFetch.mockResolvedValueOnce(okJson({ name: 'production-deploy' }))
+      mockFetch.mockResolvedValueOnce(okJson({ value: 'fp:1' }))
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({ message: 'Not Found' }) })
+
+      expect(await store.getFingerprint('my-org', 'my-app', 'K', 'production-deploy')).toBe('fp:1')
+      await expect(store.getFingerprint('my-org', 'other-app', 'K', 'production-deploy'))
+        .rejects.toThrow('GitHub environment "production-deploy" not found in my-org/other-app')
+      expect(mockFetch.mock.calls[2][0]).toBe('https://api.github.com/repos/my-org/other-app/environments/production-deploy')
+    })
+
     it('leaves the repository paths exactly as they were when no environment is named', async () => {
       mockFetch.mockResolvedValueOnce(okJson({ value: 'fp:repo' }))
 

@@ -85,7 +85,7 @@ GitHub access uses `GITHUB_TOKEN` if it is set, and otherwise your `gh` CLI logi
 
 ### Environment secrets
 
-A repository secret can be read by a workflow run on any branch. For a powerful credential, such as a write key to production storage or a deploy key, use a GitHub **environment** secret instead. A GitHub environment can be limited to chosen branches and can require a reviewer, so only a workflow that runs from a protected branch and names that environment gets the value.
+A repository secret can be read by a workflow run on any branch. For a powerful credential, such as a write key to production storage or a deploy key, use a GitHub **environment** secret instead. A GitHub environment can be limited to chosen branches and can (depending on your plan) require a reviewer, so only a workflow that runs from a protected branch and names that environment gets the value.
 
 Name the environment on the GitHub target with `githubEnvironment`:
 
@@ -103,7 +103,7 @@ secrets:
 - **Both kinds at once:** a secret can list a repository target and environment targets side by side.
 - **The environment must already exist.** environment-manager never creates one: its branch rules and reviewers are the repository owner's decision, and an environment created without them would only look protected. Create it under the repository's **Settings → Environments**.
   - A missing environment is reported on that target, naming the environment and the repository, in `verify` and `sync` (preview and `--apply`) alike. Other targets still run.
-  - `verify` exits non-zero when any target failed.
+  - **Exit codes:** `verify` and `sync` report a failing GitHub target and carry on with the others, then exit 1. That includes `sync` preview and `sync --apply`, so a scripted sync against a missing environment fails rather than "succeeding" without writing. A preview's mismatch is not a failure.
 - **Two kinds of environment:** `githubEnvironment` is a GitHub environment of the repository. It is not one of this tool's `environments` (`production`, `preview`), which pick the 1Password field and the run. A target with `environment:` is refused, so a typo can't quietly write a repository secret instead.
 - **Output:** the environment appears beside the repository, for example `my-org/my-app [production-deploy]`.
 

@@ -15,6 +15,7 @@ import { PostgresIdpDatabaseWriter } from './adapters/idp-postgres.js'
 import { GitHubCISecretStore } from './adapters/github.js'
 import { verifyGitHubSecrets } from './verify-github.js'
 import { formatGitHubReconcile, formatGitHubVerification } from './print-github.js'
+import { syncGitHub } from './sync-github.js'
 import { checkStaleness, loadRotationState, recordRotation, rotationKey } from './rotation-state.js'
 import { reconcileClaudeCode, type ClaudeCodeReconcileResult } from './reconcile-claude-code.js'
 import { selectDue } from './due.js'
@@ -193,13 +194,11 @@ program
     const oidcResults = await reconcileOidcClients(rotationConfig, env, adapters, undefined, { dryRun: !opts.apply })
     printOidcReconcile(oidcResults)
 
-    if (adapters.ciSecrets) {
-      if (opts.apply) {
-        printGitHubReconcile(await reconcileGitHubSecrets(rotationConfig.secrets, env, adapters.ciSecrets))
-      } else {
-        printGitHubVerification(await verifyGitHubSecrets(rotationConfig.secrets, env, adapters.ciSecrets))
-      }
-    }
+    // A GitHub target that failed fails the sync (exit 1, after the rest
+    // has run), in preview and --apply alike.
+    const githubFailed = adapters.ciSecrets
+      ? await syncGitHub(rotationConfig.secrets, env, adapters.ciSecrets, opts.apply)
+      : false
 
     // Reconcile Claude Code MCP server env vars / headers
     if (opts.apply) {
@@ -219,6 +218,11 @@ program
     // Check for stale external secrets that need manual rotation
     const stalenessWarnings = checkStaleness(rotationConfig.secrets, env, root)
     printStalenessWarnings(stalenessWarnings)
+
+    if (githubFailed) {
+      console.error('Error: one or more GitHub targets failed (see ERROR / x above).')
+      process.exitCode = 1
+    }
   })
 
 program

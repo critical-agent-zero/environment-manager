@@ -202,4 +202,48 @@ describe('verifyGitHubSecrets', () => {
       githubFingerprint: fp,
     }])
   })
+
+  describe('GitHub environment targets (githubEnvironment)', () => {
+    const secrets: SecretRotationConfig[] = [{
+      name: 'storage-write-key',
+      type: 'external',
+      onePassword: { itemId: 'Storage write key', field: 'secret_access_key' },
+      github: [
+        { owner: 'my-org', repo: 'my-app', githubEnvironment: 'production-deploy', secretName: 'STORAGE_KEY' },
+        { owner: 'my-org', repo: 'my-app', githubEnvironment: 'missing-env', secretName: 'STORAGE_KEY' },
+        { owner: 'my-org', repo: 'my-app', secretName: 'STORAGE_KEY' },
+      ],
+      environments: ['production'],
+    }]
+
+    it('reads each fingerprint where its target keeps it, and reports a missing environment without stopping', async () => {
+      const { execFile } = await import('node:child_process')
+      vi.mocked(execFile).mockImplementation(
+        ((..._args: unknown[]) => Promise.resolve({ stdout: 'v1\n', stderr: '' })) as never,
+      )
+      const { verifyGitHubSecrets } = await import('./verify-github.js')
+      const fp = computeFingerprint('v1')
+      const ciSecrets: CISecretStore = {
+        upsertSecret: vi.fn(),
+        upsertFingerprint: vi.fn(),
+        getFingerprint: vi.fn(async (_o: string, _r: string, _n: string, environment?: string) => {
+          if (environment === 'missing-env') throw new Error('GitHub environment "missing-env" not found in my-org/my-app')
+          return environment === 'production-deploy' ? fp : 'fp:stale'
+        }),
+      }
+
+      const results = await verifyGitHubSecrets(secrets, 'production', ciSecrets)
+
+      expect(vi.mocked(ciSecrets.getFingerprint).mock.calls).toEqual([
+        ['my-org', 'my-app', 'STORAGE_KEY', 'production-deploy'],
+        ['my-org', 'my-app', 'STORAGE_KEY', 'missing-env'],
+        ['my-org', 'my-app', 'STORAGE_KEY'],
+      ])
+      expect(results).toEqual([
+        { secretName: 'STORAGE_KEY', repo: 'my-org/my-app', githubEnvironment: 'production-deploy', status: 'ok', opFingerprint: fp, githubFingerprint: fp },
+        { secretName: 'STORAGE_KEY', repo: 'my-org/my-app', githubEnvironment: 'missing-env', status: 'error', opFingerprint: fp, error: 'GitHub environment "missing-env" not found in my-org/my-app' },
+        { secretName: 'STORAGE_KEY', repo: 'my-org/my-app', status: 'mismatch', opFingerprint: fp, githubFingerprint: 'fp:stale' },
+      ])
+    })
+  })
 })

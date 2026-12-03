@@ -14,6 +14,7 @@ import { NeonDatabaseProvider } from './adapters/neon.js'
 import { PostgresIdpDatabaseWriter } from './adapters/idp-postgres.js'
 import { GitHubCISecretStore } from './adapters/github.js'
 import { verifyGitHubSecrets } from './verify-github.js'
+import { formatGitHubReconcile, formatGitHubVerification } from './print-github.js'
 import { checkStaleness, loadRotationState, recordRotation, rotationKey } from './rotation-state.js'
 import { reconcileClaudeCode, type ClaudeCodeReconcileResult } from './reconcile-claude-code.js'
 import { selectDue } from './due.js'
@@ -78,46 +79,11 @@ function buildAdapters(opts: { needsDb?: boolean; needsGithub?: boolean } = {}):
 }
 
 function printGitHubVerification(results: GitHubSecretVerification[]): void {
-  if (results.length === 0) return
-
-  // Group by repo
-  const byRepo = new Map<string, GitHubSecretVerification[]>()
-  for (const r of results) {
-    const list = byRepo.get(r.repo) ?? []
-    list.push(r)
-    byRepo.set(r.repo, list)
-  }
-
-  for (const [repo, secrets] of byRepo) {
-    console.log(`GitHub Secrets (${repo}):`)
-    for (const s of secrets) {
-      if (s.status === 'ok') {
-        console.log(`  ${s.secretName}: OK`)
-      } else if (s.status === 'unverified') {
-        console.log(`  ${s.secretName}: UNVERIFIED (no fingerprint variable)`)
-      } else {
-        console.log(`  ${s.secretName}: MISMATCH (op: ${s.opFingerprint} github: ${s.githubFingerprint})`)
-      }
-    }
-    console.log()
-  }
+  for (const line of formatGitHubVerification(results)) console.log(line)
 }
 
 function printGitHubReconcile(results: GitHubReconcileResult[]): void {
-  if (results.length === 0) return
-  console.log('\nGitHub Secret Reconciliation:')
-  for (const r of results) {
-    const icon = r.status === 'ok' ? '=' : r.status === 'updated' ? '+' : 'x'
-    const label = `  ${icon} ${r.secretName} (${r.repo})`
-    if (r.status === 'ok') {
-      console.log(`${label}: in sync`)
-    } else if (r.status === 'updated') {
-      console.log(`${label}: updated`)
-    } else {
-      console.log(`${label}: ${r.status} — ${r.error}`)
-    }
-  }
-  console.log()
+  for (const line of formatGitHubReconcile(results)) console.log(line)
 }
 
 function printOidcReconcile(results: OidcReconcileResult[]): void {
@@ -496,7 +462,7 @@ program
       return
     }
 
-    const hasIssues = results.some((r) => r.status === 'mismatch' || r.status === 'unverified')
+    const hasIssues = results.some((r) => r.status !== 'ok')
     if (hasIssues) {
       process.exit(1)
     }

@@ -1,5 +1,6 @@
 import { computeFingerprint } from './fingerprint.js'
 import { resolveOpField, readOpItemField } from './op-field.js'
+import { environmentArg, getGitHubTargets } from './github-targets.js'
 import type {
   CISecretStore,
   SecretRotationConfig,
@@ -8,6 +9,8 @@ import type {
 export interface GitHubReconcileResult {
   secretName: string
   repo: string
+  /** The GitHub environment written to, when it is not the repository itself. */
+  githubEnvironment?: string
   status: 'ok' | 'updated' | 'error'
   error?: string
 }
@@ -16,28 +19,6 @@ export type SecretReader = (itemId: string, field: string) => Promise<string>
 
 export const defaultReadOpField = readOpItemField
 
-interface GitHubTarget {
-  owner: string
-  repo: string
-  secretName: string
-}
-
-function getGitHubTargets(secret: SecretRotationConfig): GitHubTarget[] {
-  const targets: GitHubTarget[] = []
-
-  if (secret.github) {
-    for (const gh of secret.github) {
-      targets.push({ owner: gh.owner, repo: gh.repo, secretName: gh.secretName })
-    }
-  }
-
-  if (secret.type === 'op-service-account' && secret.opServiceAccount) {
-    const [owner, repo] = secret.opServiceAccount.githubRepo.split('/')
-    targets.push({ owner, repo, secretName: secret.opServiceAccount.githubSecretName })
-  }
-
-  return targets
-}
 
 export async function reconcileGitHubSecrets(
   secrets: SecretRotationConfig[],
@@ -63,6 +44,7 @@ export async function reconcileGitHubSecrets(
         results.push({
           secretName: target.secretName,
           repo: `${target.owner}/${target.repo}`,
+          ...(target.githubEnvironment !== undefined ? { githubEnvironment: target.githubEnvironment } : {}),
           status: 'error',
           error: `failed to resolve 1Password value: ${err}`,
         })
@@ -74,20 +56,23 @@ export async function reconcileGitHubSecrets(
 
     for (const target of targets) {
       try {
-        const ghFp = await ciSecrets.getFingerprint(target.owner, target.repo, target.secretName)
+        const env = environmentArg(target)
+        const ghFp = await ciSecrets.getFingerprint(target.owner, target.repo, target.secretName, ...env)
 
         if (ghFp === opFp) {
           results.push({
             secretName: target.secretName,
             repo: `${target.owner}/${target.repo}`,
+          ...(target.githubEnvironment !== undefined ? { githubEnvironment: target.githubEnvironment } : {}),
             status: 'ok',
           })
         } else {
-          await ciSecrets.upsertSecret(target.owner, target.repo, target.secretName, opValue)
-          await ciSecrets.upsertFingerprint(target.owner, target.repo, target.secretName, opFp)
+          await ciSecrets.upsertSecret(target.owner, target.repo, target.secretName, opValue, ...env)
+          await ciSecrets.upsertFingerprint(target.owner, target.repo, target.secretName, opFp, ...env)
           results.push({
             secretName: target.secretName,
             repo: `${target.owner}/${target.repo}`,
+          ...(target.githubEnvironment !== undefined ? { githubEnvironment: target.githubEnvironment } : {}),
             status: 'updated',
           })
         }
@@ -95,6 +80,7 @@ export async function reconcileGitHubSecrets(
         results.push({
           secretName: target.secretName,
           repo: `${target.owner}/${target.repo}`,
+          ...(target.githubEnvironment !== undefined ? { githubEnvironment: target.githubEnvironment } : {}),
           status: 'error',
           error: `GitHub operation failed: ${err}`,
         })

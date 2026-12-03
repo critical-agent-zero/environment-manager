@@ -1,5 +1,6 @@
 import { computeFingerprint } from './fingerprint.js'
 import { resolveOpField, readOpItemField } from './op-field.js'
+import { environmentArg, getGitHubTargets } from './github-targets.js'
 import type {
   CISecretStore,
   SecretRotationConfig,
@@ -8,28 +9,6 @@ import type {
 
 const readOpField = readOpItemField
 
-interface GitHubTarget {
-  owner: string
-  repo: string
-  secretName: string
-}
-
-function getGitHubTargets(secret: SecretRotationConfig): GitHubTarget[] {
-  const targets: GitHubTarget[] = []
-
-  if (secret.github) {
-    for (const gh of secret.github) {
-      targets.push({ owner: gh.owner, repo: gh.repo, secretName: gh.secretName })
-    }
-  }
-
-  if (secret.type === 'op-service-account' && secret.opServiceAccount) {
-    const [owner, repo] = secret.opServiceAccount.githubRepo.split('/')
-    targets.push({ owner, repo, secretName: secret.opServiceAccount.githubSecretName })
-  }
-
-  return targets
-}
 
 export async function verifyGitHubSecrets(
   secrets: SecretRotationConfig[],
@@ -50,7 +29,20 @@ export async function verifyGitHubSecrets(
     const opFp = computeFingerprint(opValue)
 
     for (const target of targets) {
-      const ghFp = await ciSecrets.getFingerprint(target.owner, target.repo, target.secretName)
+      const where = {
+        secretName: target.secretName,
+        repo: `${target.owner}/${target.repo}`,
+        ...(target.githubEnvironment !== undefined ? { githubEnvironment: target.githubEnvironment } : {}),
+      }
+      // One target's failure (a missing environment, a token without access
+      // to it) is reported on that target; the others are still checked.
+      let ghFp: string | null
+      try {
+        ghFp = await ciSecrets.getFingerprint(target.owner, target.repo, target.secretName, ...environmentArg(target))
+      } catch (err) {
+        results.push({ ...where, status: 'error', opFingerprint: opFp, error: err instanceof Error ? err.message : String(err) })
+        continue
+      }
 
       let status: GitHubSecretVerification['status']
       if (ghFp === null) {
@@ -62,8 +54,7 @@ export async function verifyGitHubSecrets(
       }
 
       results.push({
-        secretName: target.secretName,
-        repo: `${target.owner}/${target.repo}`,
+        ...where,
         status,
         opFingerprint: opFp,
         githubFingerprint: ghFp,

@@ -83,6 +83,37 @@ GitHub does not let anyone read a secret back, so when `sync` writes a secret it
 
 GitHub access uses `GITHUB_TOKEN` if it is set, and otherwise your `gh` CLI login.
 
+### Environment secrets
+
+A repository secret can be read by a workflow run on any branch. For a powerful credential, such as a write key to production storage or a deploy key, use a GitHub **environment** secret instead. A GitHub environment can be limited to chosen branches and can require a reviewer, so only a workflow that runs from a protected branch and names that environment gets the value.
+
+Name the environment on the GitHub target with `githubEnvironment`:
+
+```yaml
+secrets:
+  - name: storage-write-key
+    type: external
+    onePassword: { itemId: "Storage write key", field: "secret_access_key" }
+    github:
+      - { owner: my-org, repo: my-app, githubEnvironment: production-deploy, secretName: STORAGE_SECRET_ACCESS_KEY }
+    environments: [production]
+```
+
+- **What gets written:** the secret goes to that environment only; nothing is written at repository level for that target. Its fingerprint goes to a variable of the same environment (`STORAGE_SECRET_ACCESS_KEY__FINGERPRINT`), and `verify` reads it from there. So a repository secret and an environment secret with the same name never share a fingerprint.
+- **Both kinds at once:** a secret can list a repository target and environment targets side by side.
+- **The environment must already exist.** environment-manager never creates one: its branch rules and reviewers are the repository owner's decision, and an environment created without them would only look protected. Create it under the repository's **Settings → Environments**.
+  - A missing environment is reported on that target, naming the environment and the repository, in `verify` and `sync` (preview and `--apply`) alike. Other targets still run.
+  - `verify` exits non-zero when any target failed.
+- **Two kinds of environment:** `githubEnvironment` is a GitHub environment of the repository. It is not one of this tool's `environments` (`production`, `preview`), which pick the 1Password field and the run. A target with `environment:` is refused, so a typo can't quietly write a repository secret instead.
+- **Output:** the environment appears beside the repository, for example `my-org/my-app [production-deploy]`.
+
+**Token permissions for environment targets:**
+- **Classic token:** the `repo` scope.
+- **Fine-grained token**, on that repository:
+  - **Environments: read and write**, for the environment's secrets and variables;
+  - **Actions: read**, to look the environment up.
+  - Repository targets need **Secrets: read and write** and **Variables: read and write**, as before.
+
 ## Rotate secrets
 
 Change `type` to tell the tool how to make a new value:

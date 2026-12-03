@@ -6,8 +6,36 @@ const sodium = require('libsodium-wrappers')
 
 const GITHUB_API = 'https://api.github.com'
 
+/**
+ * Repository secrets and their fingerprint variables live under
+ * /repos/{owner}/{repo}/actions/. With a GitHub environment named, both move
+ * to /repos/{owner}/{repo}/environments/{environment}/, and nothing is
+ * written at repository level. The environment must already exist: it is
+ * looked up first and never created, since its branch rules and reviewers are
+ * the repository owner's to set.
+ */
 export class GitHubCISecretStore implements CISecretStore {
+  private knownEnvironments = new Set<string>()
+
   constructor(private token: string) {}
+
+  private async base(owner: string, repo: string, environment?: string): Promise<string> {
+    if (environment === undefined) return `${GITHUB_API}/repos/${owner}/${repo}/actions`
+    const url = `${GITHUB_API}/repos/${owner}/${repo}/environments/${encodeURIComponent(environment)}`
+    const key = `${owner}/${repo}\n${environment}`
+    if (!this.knownEnvironments.has(key)) {
+      const res = await this.requestRaw(url, 'GET')
+      if (res.status === 404) {
+        throw new Error(`GitHub environment "${environment}" not found in ${owner}/${repo}: create it (with its branch rules and reviewers) before syncing to it; environment-manager never creates one`)
+      }
+      if (!res.ok) {
+        const parsed = await res.json().catch(() => ({}))
+        throw new Error(`GitHub API ${res.status} for environment "${environment}" in ${owner}/${repo}: ${(parsed as any).message ?? 'unknown error'}`)
+      }
+      this.knownEnvironments.add(key)
+    }
+    return url
+  }
 
   private headers() {
     return {
@@ -35,10 +63,9 @@ export class GitHubCISecretStore implements CISecretStore {
     return res
   }
 
-  async upsertSecret(owner: string, repo: string, secretName: string, value: string): Promise<void> {
-    const keyRes = await this.request(
-      `${GITHUB_API}/repos/${owner}/${repo}/actions/secrets/public-key`, 'GET',
-    )
+  async upsertSecret(owner: string, repo: string, secretName: string, value: string, environment?: string): Promise<void> {
+    const base = await this.base(owner, repo, environment)
+    const keyRes = await this.request(`${base}/secrets/public-key`, 'GET')
     const { key, key_id } = await keyRes.json()
 
     await sodium.ready
@@ -48,16 +75,17 @@ export class GitHubCISecretStore implements CISecretStore {
     const encryptedValue = sodium.to_base64(encrypted, sodium.base64_variants.ORIGINAL)
 
     await this.request(
-      `${GITHUB_API}/repos/${owner}/${repo}/actions/secrets/${secretName}`,
+      `${base}/secrets/${secretName}`,
       'PUT',
       { encrypted_value: encryptedValue, key_id },
     )
   }
 
-  async upsertFingerprint(owner: string, repo: string, secretName: string, fingerprint: string): Promise<void> {
+  async upsertFingerprint(owner: string, repo: string, secretName: string, fingerprint: string, environment?: string): Promise<void> {
+    const base = await this.base(owner, repo, environment)
     const varName = `${secretName}__FINGERPRINT`
     const patchRes = await this.requestRaw(
-      `${GITHUB_API}/repos/${owner}/${repo}/actions/variables/${varName}`,
+      `${base}/variables/${varName}`,
       'PATCH',
       { value: fingerprint },
     )
@@ -66,7 +94,7 @@ export class GitHubCISecretStore implements CISecretStore {
 
     if (patchRes.status === 404) {
       await this.request(
-        `${GITHUB_API}/repos/${owner}/${repo}/actions/variables`,
+        `${base}/variables`,
         'POST',
         { name: varName, value: fingerprint },
       )
@@ -77,10 +105,11 @@ export class GitHubCISecretStore implements CISecretStore {
     throw new Error(`GitHub API ${patchRes.status}: ${(parsed as any).message ?? 'unknown error'}`)
   }
 
-  async getFingerprint(owner: string, repo: string, secretName: string): Promise<string | null> {
+  async getFingerprint(owner: string, repo: string, secretName: string, environment?: string): Promise<string | null> {
+    const base = await this.base(owner, repo, environment)
     const varName = `${secretName}__FINGERPRINT`
     const res = await this.requestRaw(
-      `${GITHUB_API}/repos/${owner}/${repo}/actions/variables/${varName}`,
+      `${base}/variables/${varName}`,
       'GET',
     )
 

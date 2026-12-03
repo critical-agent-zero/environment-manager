@@ -23,10 +23,15 @@ export interface IdpDatabaseWriter {
 
 // --- Port: CISecretStore ---
 
+/**
+ * GitHub Actions secrets. `environment` names a GitHub environment of the
+ * repository; without it, the secret and its fingerprint are the
+ * repository's own.
+ */
 export interface CISecretStore {
-  upsertSecret(owner: string, repo: string, secretName: string, value: string): Promise<void>
-  upsertFingerprint(owner: string, repo: string, secretName: string, fingerprint: string): Promise<void>
-  getFingerprint(owner: string, repo: string, secretName: string): Promise<string | null>
+  upsertSecret(owner: string, repo: string, secretName: string, value: string, environment?: string): Promise<void>
+  upsertFingerprint(owner: string, repo: string, secretName: string, fingerprint: string, environment?: string): Promise<void>
+  getFingerprint(owner: string, repo: string, secretName: string, environment?: string): Promise<string | null>
 }
 
 // --- Adapter bundle passed to core functions ---
@@ -76,6 +81,13 @@ export interface GitHubMapping {
   owner: string
   repo: string
   secretName: string
+  /**
+   * A GitHub environment of the repository (its Settings → Environments), not
+   * one of this tool's own `environments` such as production or preview. When
+   * set, the secret and its fingerprint are written to that environment only.
+   * It must already exist.
+   */
+  githubEnvironment?: string
 }
 
 export interface ClaudeCodeMapping {
@@ -133,9 +145,12 @@ export interface RotationConfig {
 export interface GitHubSecretVerification {
   secretName: string
   repo: string
-  status: 'ok' | 'mismatch' | 'unverified'
+  /** The GitHub environment the secret belongs to, when it is not the repository's own. */
+  githubEnvironment?: string
+  status: 'ok' | 'mismatch' | 'unverified' | 'error'
   opFingerprint?: string
   githubFingerprint?: string | null
+  error?: string
 }
 
 // --- Rotate result types ---

@@ -213,4 +213,63 @@ describe('reconcileGitHubSecrets', () => {
 
     expect(reader).toHaveBeenCalledWith('op-1', 'secret_preview')
   })
+
+  describe('GitHub environment targets (githubEnvironment)', () => {
+    const secret = (github: SecretRotationConfig['github']): SecretRotationConfig[] => [{
+      name: 'storage-write-key',
+      type: 'external',
+      onePassword: { itemId: 'Storage write key', field: 'secret_access_key' },
+      github,
+      environments: ['production'],
+    }]
+
+    it('writes the secret and its fingerprint to the named environment only', async () => {
+      const ciSecrets = mockCiSecrets()
+      const results = await reconcileGitHubSecrets(
+        secret([{ owner: 'my-org', repo: 'my-app', githubEnvironment: 'production-deploy', secretName: 'STORAGE_KEY' }]),
+        'production', ciSecrets, mockReadSecret('v1'),
+      )
+
+      expect(ciSecrets.getFingerprint).toHaveBeenCalledWith('my-org', 'my-app', 'STORAGE_KEY', 'production-deploy')
+      expect(ciSecrets.upsertSecret).toHaveBeenCalledWith('my-org', 'my-app', 'STORAGE_KEY', 'v1', 'production-deploy')
+      expect(ciSecrets.upsertFingerprint).toHaveBeenCalledWith('my-org', 'my-app', 'STORAGE_KEY', computeFingerprint('v1'), 'production-deploy')
+      expect(results).toEqual([{ secretName: 'STORAGE_KEY', repo: 'my-org/my-app', githubEnvironment: 'production-deploy', status: 'updated' }])
+    })
+
+    it('keeps a repository target exactly as before beside an environment target of the same secret', async () => {
+      const ciSecrets = mockCiSecrets()
+      await reconcileGitHubSecrets(
+        secret([
+          { owner: 'my-org', repo: 'my-app', secretName: 'STORAGE_KEY' },
+          { owner: 'my-org', repo: 'my-app', githubEnvironment: 'production-deploy', secretName: 'STORAGE_KEY' },
+        ]),
+        'production', ciSecrets, mockReadSecret('v1'),
+      )
+
+      expect(vi.mocked(ciSecrets.upsertSecret).mock.calls).toEqual([
+        ['my-org', 'my-app', 'STORAGE_KEY', 'v1'],
+        ['my-org', 'my-app', 'STORAGE_KEY', 'v1', 'production-deploy'],
+      ])
+      expect(vi.mocked(ciSecrets.upsertFingerprint).mock.calls.map((c) => c.length)).toEqual([4, 5])
+    })
+
+    it('reports a missing environment on its own target and carries on with the others', async () => {
+      const ciSecrets = mockCiSecrets()
+      vi.mocked(ciSecrets.getFingerprint).mockImplementation(async (_o, _r, _n, environment) => {
+        if (environment === 'missing-env') throw new Error('GitHub environment "missing-env" not found in my-org/my-app')
+        return null
+      })
+      const results = await reconcileGitHubSecrets(
+        secret([
+          { owner: 'my-org', repo: 'my-app', githubEnvironment: 'missing-env', secretName: 'STORAGE_KEY' },
+          { owner: 'my-org', repo: 'my-app', secretName: 'STORAGE_KEY' },
+        ]),
+        'production', ciSecrets, mockReadSecret('v1'),
+      )
+
+      expect(results.map((r) => [r.githubEnvironment, r.status])).toEqual([['missing-env', 'error'], [undefined, 'updated']])
+      expect(results[0].error).toContain('GitHub environment "missing-env" not found in my-org/my-app')
+      expect(vi.mocked(ciSecrets.upsertSecret).mock.calls).toEqual([['my-org', 'my-app', 'STORAGE_KEY', 'v1']])
+    })
+  })
 })

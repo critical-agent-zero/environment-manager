@@ -232,6 +232,8 @@ When the secret changes, the old value moves to `previous_client_secret`, so a p
 - **Old service accounts.** Rotating an `op-service-account` secret creates a new service account and leaves the old one valid until it expires. The 1Password CLI cannot delete service accounts; revoke old ones on 1Password.com.
 - **OIDC clients.** The previous client secret stays valid until the next rotation.
 
+To report a security problem that is not listed here, do not open a public issue: follow the [security policy](https://github.com/critical-labs/environment-manager/blob/main/SECURITY.md).
+
 ## Commands
 
 | command | does |

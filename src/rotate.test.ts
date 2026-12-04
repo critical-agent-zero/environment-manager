@@ -749,7 +749,8 @@ describe('rotateSecret', () => {
       expect(status).toBe('ok')
       expect(adapters.secrets.write).toHaveBeenCalledWith('op-item', 'op_token', 'ops_no_file')
       expect(fsCalls).toBe(0)
-      expect(printed).toContain('Creating new 1Password service account "a"')
+      // The account is created under the configured name and the UTC date and time.
+      expect(printed).toMatch(/Creating new 1Password service account "a-\d{8}T\d{6}Z"/)
       expect(printed).not.toMatch(/undefined|settings|Updated|sync/i)
     })
 
@@ -886,6 +887,164 @@ describe('rotateSecret', () => {
     }])
     expect(vi.mocked(execFile)).not.toHaveBeenCalled()
     expect(adapters.secrets.write).not.toHaveBeenCalled()
+  })
+
+  describe('op-service-account: the name and the record of the account', () => {
+    const entry: SecretRotationConfig = {
+      name: 'op-token',
+      type: 'op-service-account',
+      opServiceAccount: { accountName: 'my-app-automation', vault: 'My Vault', permissions: 'read_items', expiresIn: '90d' },
+      onePassword: { itemId: 'Service account', field: 'credential' },
+      environments: ['production'],
+    }
+    const AT = new Date('2026-12-04T14:35:44.123Z')
+    const TOKEN = 'ops_token_that_must_stay_out'
+
+    /** The arguments `op` was started with, one list for each call. */
+    async function opCalls(): Promise<string[][]> {
+      const { execFile } = await import('node:child_process')
+      return vi.mocked(execFile).mock.calls.filter((call) => call[0] === 'op').map((call) => call[1] as string[])
+    }
+
+    beforeEach(async () => {
+      const { execFile } = await import('node:child_process')
+      vi.mocked(execFile).mockImplementation(
+        ((...args: unknown[]) => Promise.resolve({ stdout: args[0] === 'op' ? `${TOKEN}\n` : '', stderr: '' })) as never,
+      )
+      vi.doMock('node:fs', () => ({ existsSync: () => false, mkdirSync: vi.fn(), readFileSync: () => '{}', writeFileSync: vi.fn(), chmodSync: vi.fn() }))
+    })
+
+    it('creates the account as accountName plus the UTC date and time, and reports name, creation time and expiry', async () => {
+      const { rotateSecret } = await import('./rotate.js')
+
+      const results = await rotateSecret(entry, 'production', adapters, false, { now: () => AT })
+
+      expect(await opCalls()).toEqual([
+        ['service-account', 'create', 'my-app-automation-20261204T143544Z', '--expires-in=90d', '--vault=My Vault:read_items', '--raw'],
+      ])
+      expect(results).toEqual([{
+        name: 'op-token',
+        env: 'production',
+        status: 'ok',
+        serviceAccount: {
+          accountName: 'my-app-automation-20261204T143544Z',
+          createdAt: '2026-12-04T14:35:44.123Z',
+          expiresIn: '90d',
+          expiresAt: '2027-03-04T14:35:44.123Z',
+        },
+      }])
+      expect(adapters.secrets.write).toHaveBeenCalledWith('Service account', 'credential', TOKEN)
+    })
+
+    it('never puts the token in what it returns or prints', async () => {
+      const printed: string[] = []
+      const spies = (['log', 'warn', 'error'] as const).map((level) =>
+        vi.spyOn(console, level).mockImplementation((...args: unknown[]) => { printed.push(args.join(' ')) }))
+      try {
+        const { rotateSecret } = await import('./rotate.js')
+        const results = await rotateSecret(entry, 'production', adapters, false, { now: () => AT })
+
+        expect(JSON.stringify(results)).not.toContain(TOKEN)
+        expect(printed.join('\n')).toContain('Creating new 1Password service account "my-app-automation-20261204T143544Z"')
+        expect(printed.join('\n')).not.toContain(TOKEN)
+      } finally {
+        for (const spy of spies) spy.mockRestore()
+      }
+    })
+
+    it('two rotations of one secret create accounts with different names', async () => {
+      const { rotateSecret } = await import('./rotate.js')
+
+      const [first] = await rotateSecret(entry, 'production', adapters, false, { now: () => AT })
+      const [second] = await rotateSecret(entry, 'production', adapters, false, { now: () => new Date(AT.getTime() + 60_000) })
+      // In the same second as the first: the caller says which names are taken.
+      const [third] = await rotateSecret(entry, 'production', adapters, false, {
+        now: () => AT,
+        accountNamesInUse: [first.serviceAccount!.accountName, second.serviceAccount!.accountName],
+      })
+
+      const names = (await opCalls()).map((args) => args[2])
+      expect(names).toEqual([
+        'my-app-automation-20261204T143544Z',
+        'my-app-automation-20261204T143644Z',
+        'my-app-automation-20261204T143544Z-2',
+      ])
+      expect(new Set(names).size).toBe(3)
+      expect([first, second, third].map((r) => r.serviceAccount!.accountName)).toEqual(names)
+    })
+
+    it('without a clock of its own, uses the time of the rotation', async () => {
+      const { rotateSecret } = await import('./rotate.js')
+      const before = Date.now()
+
+      const [result] = await rotateSecret(entry, 'production', adapters, false)
+
+      const { accountName, createdAt, expiresAt } = result.serviceAccount!
+      expect(accountName).toMatch(/^my-app-automation-\d{8}T\d{6}Z$/)
+      expect(Date.parse(createdAt)).toBeGreaterThanOrEqual(before)
+      expect(Date.parse(createdAt)).toBeLessThanOrEqual(Date.now())
+      expect(Date.parse(expiresAt!) - Date.parse(createdAt)).toBe(90 * 24 * 60 * 60 * 1000)
+    })
+
+    it('hands an expiresIn it cannot parse to op as written, and reports it as written with no expiry', async () => {
+      const { rotateSecret } = await import('./rotate.js')
+      const odd = { ...entry, opServiceAccount: { ...entry.opServiceAccount!, expiresIn: '3 months' } }
+
+      const [result] = await rotateSecret(odd, 'production', adapters, false, { now: () => AT })
+
+      expect((await opCalls())[0]).toContain('--expires-in=3 months')
+      expect(result.serviceAccount).toEqual({
+        accountName: 'my-app-automation-20261204T143544Z',
+        createdAt: '2026-12-04T14:35:44.123Z',
+        expiresIn: '3 months',
+        expiresAt: null,
+      })
+    })
+
+    it('reports no account for a preview, and none when the token could not be stored', async () => {
+      const { rotateSecret } = await import('./rotate.js')
+
+      expect(await rotateSecret(entry, 'production', adapters, true, { now: () => AT })).toEqual([
+        { name: 'op-token', env: 'production', status: 'dry-run' },
+      ])
+      expect(await opCalls()).toEqual([])
+
+      vi.mocked(adapters.secrets.write).mockRejectedValueOnce(new Error('1Password is locked'))
+      await expect(rotateSecret(entry, 'production', adapters, false, { now: () => AT })).rejects.toThrow('1Password is locked')
+    })
+
+    it('reports a failure that names the account, and no account, when the settings file was the only place for the token and could not be written', async () => {
+      vi.doMock('node:fs', () => ({
+        existsSync: () => false, mkdirSync: vi.fn(), readFileSync: () => '{}', chmodSync: vi.fn(),
+        writeFileSync: () => { throw new Error('EPERM') },
+      }))
+      const printed: string[] = []
+      const spies = (['log', 'warn', 'error'] as const).map((level) =>
+        vi.spyOn(console, level).mockImplementation((...args: unknown[]) => { printed.push(args.join(' ')) }))
+      try {
+        const { rotateSecret } = await import('./rotate.js')
+        const { onePassword: _none, ...fileOnly } = entry
+        fileOnly.opServiceAccount = { ...entry.opServiceAccount!, settingsLocalPath: '.claude/settings.local.json' }
+
+        const results = await rotateSecret(fileOnly, 'production', adapters, false, { now: () => AT })
+
+        // No `serviceAccount`: the caller records and announces only an account whose token was kept.
+        expect(results).toEqual([{
+          name: 'op-token',
+          env: 'production',
+          status: 'error',
+          error: 'could not write the new token to .claude/settings.local.json (EPERM), the only place this entry keeps it: '
+            + 'the token of the new service account "my-app-automation-20261204T143544Z" is lost. '
+            + 'Delete that account on 1Password.com, and keep the one it was to replace. '
+            + 'Then make the file writable, or give the entry `onePassword`, and rotate again',
+        }])
+        expect(adapters.secrets.write).not.toHaveBeenCalled()
+        expect(printed.join('\n')).not.toMatch(/the token is in 1Password/)
+        expect(JSON.stringify(results) + printed.join('\n')).not.toContain(TOKEN)
+      } finally {
+        for (const spy of spies) spy.mockRestore()
+      }
+    })
   })
 
   it('github-pat: errors, since GitHub has no API to create fine-grained PATs', async () => {

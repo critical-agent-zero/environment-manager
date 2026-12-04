@@ -218,6 +218,21 @@ export interface GitHubSecretVerification {
 
 // --- Rotate result types ---
 
+/**
+ * A 1Password service account that `rotate` created: its name and times,
+ * never its token.
+ */
+export interface CreatedServiceAccount {
+  /** The name the account was created with: `opServiceAccount.accountName` and the UTC date and time. */
+  accountName: string
+  /** ISO 8601. */
+  createdAt: string
+  /** `opServiceAccount.expiresIn`, as rotation.yaml has it. */
+  expiresIn: string
+  /** ISO 8601: `createdAt` plus `expiresIn`. Null when the tool cannot parse `expiresIn`. */
+  expiresAt: string | null
+}
+
 export interface RotationOutcome {
   name: string
   env: string
@@ -225,6 +240,8 @@ export interface RotationOutcome {
   error?: string
   /** For a database: the Neon branch whose role password is (dry-run) or was (ok) reset. */
   branchId?: string
+  /** For an `op-service-account` secret that was rotated: the account that was created. */
+  serviceAccount?: CreatedServiceAccount
 }
 
 export interface RotationStalenessWarning {

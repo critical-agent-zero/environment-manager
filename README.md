@@ -163,9 +163,9 @@ Only `y` or `Y` goes ahead. Any other answer, `yes` and Enter alone included, ro
 
 A rotation writes the new value to 1Password first, then pushes the secrets it rotated to GitHub and updates any OIDC databases, so they change in the same step. A rotated `op-service-account` token is also written to its Claude Code settings file when the entry names one, except in a scheduled run. [Claude Code MCP servers](#claude-code-mcp-servers) are only updated by `sync --apply`. Anything else that reads the secret, such as a `.env` file on a server, picks up the new value the next time you render it. For a database password that cannot wait: see [Neon databases](#neon-databases).
 
-`rotationIntervalDays` says how often a secret or a database password should change. `rotate --due` rotates only the secrets and databases that are overdue. Combined with `--secret`, `--service` or `--mode`, it rotates what is both selected and overdue: `rotate production --due --secret session-secret` reports "nothing due" when that secret is not yet due, even if a database is. For secrets you rotate by hand, run `npx environment-manager record production deploy-key` afterwards to restart the clock; `sync` and `rotate` warn about any that are overdue.
+`rotationIntervalDays` says how often a secret or a database password should change. `rotate --due` rotates only the secrets and databases that are overdue. Combined with `--secret`, `--service` or `--mode`, it rotates what is both selected and overdue: `rotate production --due --secret session-secret` reports "nothing due" when that secret is not yet due, even if a database is. For secrets you rotate by hand, run `npx environment-manager record production deploy-key` afterwards to restart the clock; `sync` and `rotate` warn about any that are overdue. After those warnings they list the 1Password service accounts that a rotation replaced and that are still valid; see [Superseded accounts](#superseded-accounts).
 
-The rotation history is kept on each machine, outside the repository: in `~/Library/Application Support/environment-manager/` on macOS and `~/.local/state/environment-manager/` elsewhere.
+The rotation history is kept on each machine, outside the repository: in `~/Library/Application Support/environment-manager/` on macOS and `~/.local/state/environment-manager/` elsewhere. The record of the service accounts that rotations created, `service-accounts.json`, is kept beside it.
 
 ## Scheduled rotation on macOS
 
@@ -206,7 +206,9 @@ An agent that was installed by a release without this check keeps running that r
 
 The check finds a copy that is no longer what you approved, for example after a hand edit or a restored backup. It does not stop a program that runs as you: that program can rewrite `approved.json`, the LaunchAgent and the installed release as easily as the copy. The copy and `approved.json` belong to the repository and not to one environment, so `schedule install` for one environment also renews them for the agents of its other environments.
 
-A scheduled rotation of an `op-service-account` secret cannot update the settings file in your repository. Run `npx environment-manager sync production --apply` there afterwards; the notification reminds you. An entry without `settingsLocalPath` has no settings file, and needs no sync afterwards.
+A scheduled rotation of an `op-service-account` secret cannot update the settings file in your repository. Run `npx environment-manager sync production --apply` there afterwards; the notification reminds you. An entry without `settingsLocalPath` has no settings file, and needs no sync afterwards. An entry with `settingsLocalPath` and no `onePassword` is not rotated by a scheduled run: that file would be the token's only copy, so the run reports the entry as failed and creates no account. Rotate it in the repository with `rotate --apply`, or give it `onePassword`.
+
+Such a rotation also leaves the service account it replaced valid. The notification names that account, for you to revoke on 1Password.com, and `schedule status` lists the accounts that were replaced and are still valid; see [Superseded accounts](#superseded-accounts). The agent and the commands you run in the repository share one record of them. An agent that was installed by a release without that record creates its accounts under the bare `accountName` and records none, until you run `schedule install` again.
 
 On other systems, run `npx environment-manager rotate production --due --apply --yes` from cron or a CI schedule. `--yes` is needed there: without a terminal, `rotate --apply` [rotates nothing](#rotate-secrets) and exits 1. Such a run, like one you start in a terminal, uses the `rotation.yaml` of the directory it is started in and compares it with nothing. The comparison with `approved.json` is made only where `EM_SCHEDULED` is set, which the LaunchAgent does for its job. Do not set it anywhere else: `rotate` then looks for `approved.json` one level above the directory it runs in, and rotates nothing without it.
 
@@ -478,7 +480,7 @@ secrets:
 
 | key | | meaning |
 | --- | --- | --- |
-| `accountName` | required | The name `rotate` gives the service account it creates. Every rotation creates a new account and passes this same name. It cannot start with `-`. |
+| `accountName` | required | The name of the service account, without its date. Every rotation creates a new account, named with this name, a `-` and the UTC date and time of the rotation, such as `my-app-automation-20261204T143544Z`; see [Superseded accounts](#superseded-accounts). It cannot start with `-`. |
 | `vault` | required | The vault the account can use. It gets no other vault. |
 | `permissions` | required | What the account may do in that vault: `read_items`, or a comma-separated list such as `read_items,write_items`. See [What to grant](#what-to-grant). |
 | `expiresIn` | required | How long the new token is valid, as `op` writes a duration: `90d`, `12w`, `2160h`. Make it longer than `rotationIntervalDays`, or the token expires before it is replaced. |
@@ -491,7 +493,7 @@ secrets:
 
 What each command does with the entry:
 
-- **`rotate <env> --apply`** runs `op service-account create <accountName> --expires-in <expiresIn> --vault <vault>:<permissions>` and stores the new token in the `onePassword` field. It then writes the token to the settings file and pushes it to the GitHub secret, for each of the two the entry names. Creating a service account needs a signed-in person, so the entry is refused while `OP_SERVICE_ACCOUNT_TOKEN` is set. A [scheduled](#scheduled-rotation-on-macos) run leaves the settings file alone.
+- **`rotate <env> --apply`** runs `op service-account create <accountName>-<UTC date and time> --expires-in <expiresIn> --vault <vault>:<permissions>` and stores the new token in the `onePassword` field. It records the account's name, creation time and expiry, and names the account it replaced; see [Superseded accounts](#superseded-accounts). It then writes the token to the settings file and pushes it to the GitHub secret, for each of the two the entry names. Creating a service account needs a signed-in person, so the entry is refused while `OP_SERVICE_ACCOUNT_TOKEN` is set. A [scheduled](#scheduled-rotation-on-macos) run leaves the settings file alone.
 - **`sync <env> --apply`** reads the token from 1Password and writes it to the GitHub secret and to the settings file, for each of the two the entry names.
 - **`verify <env>`** checks the GitHub secret's fingerprint, as for any other GitHub target.
 
@@ -499,7 +501,7 @@ What each command does with the entry:
 
 Claude Code sets the `env` entries of its settings for the session and for every command the session runs. So with the token in the settings file, `op` in a Claude Code session in that repository acts as the service account.
 
-The account that a rotation replaces stays valid until it expires; see [Security notes](#security-notes).
+The account that a rotation replaces stays valid until it expires, or until you revoke it on 1Password.com; see [Superseded accounts](#superseded-accounts).
 
 ### Where the token goes
 
@@ -592,6 +594,51 @@ secrets:
 
 Give the two entries different `onePassword` items, or different fields of one item: each rotation overwrites its own field.
 
+### Superseded accounts
+
+Every rotation of an `op-service-account` secret creates a new service account. The account it replaces is superseded, not ended: its token works until the account expires. The 1Password CLI cannot delete a service account, so the tool cannot end it either. It tells you which account that is, and goes on listing it until it has expired or you say that you revoked it.
+
+- **Each account has a name of its own.** `rotate` creates the account as `accountName`, a `-` and the UTC date and time of the rotation: `my-app-automation-20261204T143544Z`. On 1Password.com the old and the new account can so be told apart. `rotation.yaml` needs no change: `accountName` stays the name without the date. A second rotation in the same second gets `-2` after its name. The name is 17 characters longer than `accountName`. If 1Password refuses it, the rotation fails with what `op` said, before any token exists: give the entry a shorter `accountName`.
+- **Each creation is recorded.** Once the new token is stored, the rotation adds the account to `service-accounts.json`, beside the [rotation history](#rotate-secrets): the environment, the secret, the account's name, when it was created, `expiresIn` as `rotation.yaml` has it, and the expiry worked out from the two. The file has mode `0600` and never holds a token. A [scheduled](#scheduled-rotation-on-macos) run and the commands you run in the repository share it. If it cannot be written, the rotation warns and is still done, but the list further down will not show the account it replaced.
+
+  ```json
+  {
+    "accounts": [
+      {
+        "env": "production",
+        "secret": "op-token",
+        "accountName": "my-app-automation-20261204T143544Z",
+        "createdAt": "2026-12-04T14:35:44.512Z",
+        "expiresIn": "90d",
+        "expiresAt": "2027-03-04T14:35:44.512Z"
+      }
+    ]
+  }
+  ```
+
+- **The rotation names the account it replaced**, under its summary:
+
+  ```
+  1Password service account of op-token: created my-app-automation-20261204T143544Z (expires 2027-03-04).
+    ! It replaces my-app-automation-20261005T101500Z, which still works: expires 2027-01-03.
+      Revoke it on 1Password.com, then run `environment-manager mark-revoked production op-token my-app-automation-20261005T101500Z`.
+  ```
+
+  With `--notify`, the notification says which account to revoke. Both say it also when another secret of the same run fails. When the secret has no earlier account on record, as in the first rotation with this record, the tool cannot name the old account exactly. It then gives `accountName`: look on 1Password.com for an account whose name is that, or begins with it.
+- **Superseded accounts stay listed.** `sync` and `rotate`, after their overdue warnings, and `schedule status` list the accounts of the environment that a later rotation replaced and that are still valid:
+
+  ```
+  Superseded 1Password service accounts, still valid:
+    ! my-app-automation-20261005T101500Z (op-token): expires 2027-01-03
+    Revoke each on 1Password.com, then run `environment-manager mark-revoked production <secret> <account-name>` to take it off this list.
+  ```
+
+  An account stays on the list until its expiry has passed or `mark-revoked` is run for it. The newest account of a secret is the one in use, and is never listed.
+- **`mark-revoked <env> <secret> <account-name>`** takes one account off the list, once you have revoked it on 1Password.com. It only edits `service-accounts.json`, where it notes the time. It revokes nothing, does not ask 1Password whether the account is gone, and never runs `op`. It does not read `rotation.yaml`, so it also works for a secret that is no longer defined there. For a name that is not on record it changes nothing, lists the names that are, and exits 1.
+- **An `expiresIn` the tool cannot read is shown as written.** The tool works out the expiry from whole numbers of seconds, minutes, hours, days and weeks: `90d`, `12w`, `2160h`, `1h30m`. Any other value still goes to `op` as it is, but the tool does not guess what it means: the record keeps no expiry, the output shows `created 2026-12-04, expiresIn: 3 months` in place of a date, and the account stays listed until `mark-revoked` is run for it.
+
+The record is a reminder, not a check. It is kept on the machine that rotated, and the tool never asks 1Password which accounts exist. It does not know the accounts that were created before it existed, on another machine, or by a [scheduled job](#scheduled-rotation-on-macos) that still runs an earlier release. Look through the service accounts on 1Password.com once after upgrading, and run `schedule install` again.
+
 ## Claude Code MCP servers
 
 An MCP server that Claude Code runs often needs a secret: an API key in the server's environment, or a token in a request header. `claudeCode` on a `rotation.yaml` entry keeps such a value in step with 1Password. The entry can be of any type, and needs `onePassword`:
@@ -649,7 +696,17 @@ Rotate 1 item(s) in production? [y/N]
 
 If the secret has been rotated already, do not rotate it again. `npx environment-manager clear-previous production web-client-secret --apply` drops the old value and keeps the current one, so there is no second new value to hand out; see [OIDC client secrets](#oidc-client-secrets).
 
-For a 1Password service account token, a rotation does not end the old account either: see **Old service accounts** under [Security notes](#security-notes).
+**A 1Password service account token.** A rotation of an [`op-service-account`](#1password-service-account-tokens) secret creates a new account with a new token and does not end the old account. Whoever holds the leaked token can use it until that account expires, which with `expiresIn: 90d` can be months away. Rotate, revoke the old account, then record that you did:
+
+```sh
+npx environment-manager rotate production --apply --secret op-token
+```
+
+1. The output names the account the rotation replaced, such as `my-app-automation-20261005T101500Z`, and when it expires. With no earlier account on record it gives `accountName`, which the old account's name is or begins with.
+2. Revoke that account on 1Password.com. Only this cuts the leaked token off: the 1Password CLI cannot delete a service account, and so neither can the tool.
+3. Run `npx environment-manager mark-revoked production op-token my-app-automation-20261005T101500Z`. It takes the account off the list that `sync`, `rotate` and `schedule status` show. It only edits the tool's record and checks nothing with 1Password, so run it after step 2, not in place of it.
+
+If the leaked token may be older than the last rotation, every account on that list is one to revoke; see [Superseded accounts](#superseded-accounts). The rotation has already stored the new token in 1Password and put it in the GitHub secret and the settings file, for each of the two the entry names.
 
 ## Security notes
 
@@ -663,7 +720,7 @@ For a 1Password service account token, a rotation does not end the old account e
 
   The tool does not check that these files are ignored by git. Add your `.env` files and the settings file to `.gitignore` before the first write.
 - **Writing to 1Password.** The tool writes new values with `op item edit`, which takes them as command-line arguments. While that command runs, other users on the same machine can see the value in the process list. Run rotations on a machine you do not share.
-- **Old service accounts.** Rotating an `op-service-account` secret creates a new service account and leaves the old one valid until it expires. The 1Password CLI cannot delete service accounts; revoke old ones on 1Password.com.
+- **Old service accounts.** Rotating an `op-service-account` secret creates a new service account and leaves the old one valid until it expires. The 1Password CLI cannot delete service accounts; revoke old ones on 1Password.com. The rotation names the account it replaced, and `sync`, `rotate` and `schedule status` list it until it expires or you run `mark-revoked` for it; see [Superseded accounts](#superseded-accounts). That list comes from the tool's own record, `service-accounts.json`, which holds names and dates and no token, and is never compared with 1Password.
 - **OIDC clients.** With a provider that checks both columns, the previous client secret stays valid until the next rotation, or until you clear it with `clear-previous` or `rotate --clear-previous`; see [Rotating after a leak](#rotating-after-a-leak). The database holds the current and the previous secret of each client in plaintext, so reading the `oidc_clients` table or a backup of it yields both, unless the entry has `secretStorage: sha256`; see [Hashed client secrets](#hashed-client-secrets).
 
 To report a security problem that is not listed here, do not open a public issue: follow the [security policy](https://github.com/critical-labs/environment-manager/blob/main/SECURITY.md).
@@ -678,6 +735,7 @@ To report a security problem that is not listed here, do not open a public issue
 | `rotate <env>` | Rotates secrets and databases. Preview unless `--apply`, which lists what it will rotate and asks first; `--yes` skips the question and is required away from a terminal. With `--secret <name> --clear-previous`, also clears the previous value of that OIDC client secret. |
 | `clear-previous <env> <secret>` | Clears the previous OIDC client secret that a rotation kept in the database, so the old value stops working. Preview unless `--apply`. |
 | `record <env> <name>` | Records a rotation you did by hand. |
+| `mark-revoked <env> <secret> <account-name>` | Records that you revoked a superseded 1Password service account on 1Password.com, which takes it off the list of [superseded accounts](#superseded-accounts). Changes only the tool's record. |
 | `schedule install\|status\|uninstall <env>` | Manages scheduled rotation on macOS. |
 
 Run `npx environment-manager <command> --help` for every option.

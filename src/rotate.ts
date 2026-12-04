@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { neonBranchId } from './environments.js'
+import { serviceAccountExpiry, serviceAccountName } from './new-service-account.js'
 import { assertOpArgument, resolveOpField } from './op-field.js'
 import type {
   Adapters,
+  CreatedServiceAccount,
   DatabaseRotationConfig,
   SecretRotationConfig,
   RotationOutcome,
@@ -63,11 +65,23 @@ export function rotatesSecret(secret: SecretRotationConfig, env: string): boolea
   return secret.environments.includes(env) && secret.type !== 'external' && !secret.skipRotation
 }
 
+/** What `rotateSecret` may be told about an `op-service-account` secret. Other types ignore it. */
+export interface RotateSecretOptions {
+  /**
+   * Names of service accounts that exist already, such as those on record.
+   * The account that is created gets a name that is none of them.
+   */
+  accountNamesInUse?: Iterable<string>
+  /** The clock, for the date and time in the account's name and for its `createdAt`. */
+  now?: () => Date
+}
+
 export async function rotateSecret(
   secret: SecretRotationConfig,
   env: string,
   adapters: Adapters,
   dryRun: boolean,
+  options: RotateSecretOptions = {},
 ): Promise<RotationOutcome[]> {
   // Skip if env not in secret.environments
   if (!secret.environments.includes(env)) {
@@ -182,15 +196,32 @@ export async function rotateSecret(
       const { promisify } = await import('node:util')
       const execFileAsync = promisify(execFile)
 
-      console.log(`[rotate] Creating new 1Password service account "${cfg.accountName}"...`)
+      // Every rotation creates an account, and the one it replaces stays. The
+      // date and time in the name tell the two apart on 1Password.com, where
+      // the old one has to be revoked.
+      const now = options.now ?? (() => new Date())
+      const accountName = serviceAccountName(cfg.accountName, now(), options.accountNamesInUse)
+
+      console.log(`[rotate] Creating new 1Password service account "${accountName}"...`)
       const { stdout: token } = await execFileAsync('op', [
-        'service-account', 'create', cfg.accountName,
+        'service-account', 'create', accountName,
         `--expires-in=${cfg.expiresIn}`,
         `--vault=${cfg.vault}:${cfg.permissions}`,
         '--raw',
       ])
       value = token.trim()
       console.log(`[rotate] Service account created (token length: ${value.length})`)
+
+      // What the caller records and prints about the account: its name and
+      // times, never the token. The time is read after `op` returns, so the
+      // expiry worked out from it is not before the one 1Password keeps.
+      const createdAt = now()
+      const serviceAccount: CreatedServiceAccount = {
+        accountName,
+        createdAt: createdAt.toISOString(),
+        expiresIn: String(cfg.expiresIn),
+        expiresAt: serviceAccountExpiry(createdAt, cfg.expiresIn),
+      }
 
       // The account exists now: store its token before anything else can fail.
       if (secret.onePassword) {
@@ -201,7 +232,7 @@ export async function rotateSecret(
       // in 1Password, and in GitHub when it has a target there.
       const settingsPath = cfg.settingsLocalPath
       if (!settingsPath) {
-        return [{ name: secret.name, env, status: 'ok' }]
+        return [{ name: secret.name, env, status: 'ok', serviceAccount }]
       }
 
       // biome-ignore lint/nursery/noProcessEnv: the scheduled job sets it
@@ -213,10 +244,24 @@ export async function rotateSecret(
           writeSettingsToken(settingsPath, value)
           console.log(`[rotate] Updated ${settingsPath}`)
         } catch (err) {
+          // Without `onePassword` the file was the token's only copy. No
+          // `serviceAccount`: the caller records one, and says to revoke the
+          // account it replaced, only when the new token was kept.
+          if (!secret.onePassword) {
+            return [{
+              name: secret.name,
+              env,
+              status: 'error',
+              error: `could not write the new token to ${settingsPath} (${(err as Error).message}), the only place this entry keeps it: `
+                + `the token of the new service account "${accountName}" is lost. `
+                + 'Delete that account on 1Password.com, and keep the one it was to replace. '
+                + 'Then make the file writable, or give the entry `onePassword`, and rotate again',
+            }]
+          }
           console.warn(`[rotate] Could not update ${settingsPath} (${(err as Error).message}); the token is in 1Password, run \`environment-manager sync ${env} --apply\` to retry`)
         }
       }
-      return [{ name: secret.name, env, status: 'ok' }]
+      return [{ name: secret.name, env, status: 'ok', serviceAccount }]
     }
     case 'github-pat': {
       return [{

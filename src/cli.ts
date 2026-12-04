@@ -21,6 +21,10 @@ import { verifyGitHubSecrets } from './verify-github.js'
 import { formatGitHubReconcile, formatGitHubVerification } from './print-github.js'
 import { syncGitHub } from './sync-github.js'
 import { checkStaleness, loadRotationState, recordRotation, rotationKey } from './rotation-state.js'
+import {
+  loadServiceAccounts, markServiceAccountRevoked, recordServiceAccount, serviceAccountsFile,
+  supersededAccountLines, supersededReminder, supersededServiceAccounts, type ServiceAccountRecord, type SupersededReminder,
+} from './service-accounts.js'
 import { reconcileClaudeCode, type ClaudeCodeReconcileResult } from './reconcile-claude-code.js'
 import { selectDue } from './due.js'
 import { selectRotationTargets } from './rotation-selection.js'
@@ -214,6 +218,40 @@ function printStalenessWarnings(warnings: RotationStalenessWarning[]): void {
   console.log()
 }
 
+let warnedAboutServiceAccounts = false
+
+/**
+ * The service accounts on record. A record that cannot be read is a warning,
+ * once, and counts as empty: it never stops a sync or a rotation.
+ */
+function knownServiceAccounts(root: string): ServiceAccountRecord[] {
+  try {
+    return loadServiceAccounts(root)
+  } catch (err) {
+    if (!warnedAboutServiceAccounts) {
+      console.warn(`Warning: ${(err as Error).message}; superseded 1Password service accounts cannot be listed.`)
+      warnedAboutServiceAccounts = true
+    }
+    return []
+  }
+}
+
+/**
+ * The accounts of `env` that a later rotation replaced and that can still be
+ * used, beside the overdue warnings. `named` are those the lines above have
+ * just said to revoke.
+ */
+function printSupersededAccounts(root: string, env: string, opts: { named?: string[]; indent?: string } = {}): void {
+  const superseded = supersededServiceAccounts(knownServiceAccounts(root), new Date(), env)
+    .filter((account) => !opts.named?.includes(account.accountName))
+  const lines = supersededAccountLines(superseded, env)
+  if (lines.length === 0) return
+  // Set apart by blank lines, as the overdue warnings are; not inside the indented block of `schedule status`.
+  if (opts.indent === undefined) console.log()
+  for (const line of lines) console.log(`${opts.indent ?? ''}${line}`)
+  if (opts.indent === undefined) console.log()
+}
+
 function printRender(result: RenderResult, outPath?: string): void {
   const secretSet = new Set(result.secretKeys)
   const total = Object.keys(result.env).length
@@ -254,7 +292,10 @@ An OIDC client database is given the value 1Password has, or, for a secret with
 \`secretStorage: sha256\`, its digest as sha256:<hex>. For such a secret --apply
 also replaces a plaintext the database still holds, in client_secret or
 previous_client_secret, with its digest, in place; a preview reports it as
-NOT HASHED.`)
+NOT HASHED.
+
+After the overdue warnings it lists the 1Password service accounts that a
+rotation replaced and that are still valid; see \`mark-revoked --help\`.`)
   .action(async (env: string, opts: { apply: boolean }) => {
     const root = getRepoRoot()
     const rotationConfig = loadValidRotationConfig(root)
@@ -291,6 +332,8 @@ NOT HASHED.`)
     // Check for stale external secrets that need manual rotation
     const stalenessWarnings = checkStaleness(rotationConfig.secrets, env, root)
     printStalenessWarnings(stalenessWarnings)
+    // And for service accounts that a rotation replaced and nobody has revoked.
+    printSupersededAccounts(root, env)
 
     if (githubFailed) {
       console.error('Error: one or more GitHub targets failed (see ERROR / x above).')
@@ -311,6 +354,14 @@ program
   .description('Rotate secrets and database passwords into 1Password, then push them to GitHub and OIDC client databases (preview unless --apply)')
   .option('--skip-sync', 'Skip the automatic reconcile after rotation', false)
   .option('--clear-previous', 'With --secret <name>, an idp-client secret: once its new value is in the database, clear the previous one, so the old value stops working. Not with --skip-sync', false)
+  .addHelpText('after', `
+For an op-service-account secret, --apply creates a 1Password service account
+named <accountName>-<UTC date and time>, such as
+my-app-automation-20261204T143544Z, and records its name, creation time and
+expiry. The account it replaces stays valid until it expires: the output names
+it, and so does the notification. Revoke it on 1Password.com, then run
+\`mark-revoked\`. Accounts that were replaced and are still valid are listed after
+the overdue warnings.`)
   .action(async (env: string, opts: {
     apply: boolean
     yes: boolean
@@ -323,8 +374,10 @@ program
     clearPrevious: boolean
   }) => {
     const root = getRepoRoot()
-    // Set by runRotate once --clear-previous has cleared, so that a failure after it is not reported as one before it.
-    const progress = { previousCleared: false }
+    // Set by runRotate as it goes, for a failure that ends it early: `previousCleared` once --clear-previous has
+    // cleared, so that a failure after it is not reported as one before it; `revokeNote` once a service account
+    // was created, so that the notification still names the account it replaced.
+    const progress: RotateProgress = { previousCleared: false, revokeNote: '' }
     try {
       await runRotate(root, env, opts, progress)
     } catch (err) {
@@ -339,11 +392,17 @@ program
       }
       console.error(`Rotation failed: ${describeError(err)}`)
       if (opts.clearPrevious && !progress.previousCleared) console.error('No previous client secret was cleared.')
-      // The message can quote tool output; keep it out of Notification Center.
-      if (opts.notify) await notify('environment-manager', `Rotation failed in ${env}. See the log.`)
+      // The message can quote tool output; keep it out of Notification Center. The note is the tool's own text.
+      if (opts.notify) await notify('environment-manager', `Rotation failed in ${env}. See the log.${progress.revokeNote ? ` ${progress.revokeNote}` : ''}`)
       process.exit(1)
     }
   })
+
+interface RotateProgress {
+  previousCleared: boolean
+  /** The short form of the reminders about replaced service accounts, for the notification. Empty when there is none. */
+  revokeNote: string
+}
 
 async function runRotate(root: string, env: string, opts: {
   apply: boolean
@@ -355,7 +414,7 @@ async function runRotate(root: string, env: string, opts: {
   notify: boolean
   skipSync: boolean
   clearPrevious: boolean
-}, progress: { previousCleared: boolean }): Promise<void> {
+}, progress: RotateProgress): Promise<void> {
   // Throws for a rotation.yaml that is not valid, with every problem listed.
   // The LaunchAgent sets EM_SCHEDULED: its job runs in the snapshot `schedule
   // install` took, and goes no further than this line unless that copy is
@@ -385,6 +444,7 @@ async function runRotate(root: string, env: string, opts: {
     dbs = selectDue(dbs.filter((db) => neonBranchId(db, env) !== undefined), state, new Date(), key)
     secrets = selectDue(secrets.filter((s) => rotatesSecret(s, env)), state, new Date(), key)
     printStalenessWarnings(checkStaleness(rotationConfig.secrets, env, root))
+    printSupersededAccounts(root, env)
     if (dbs.length === 0 && secrets.length === 0) {
       console.log(`${new Date().toISOString()} nothing due for rotation in ${env}`)
     } else {
@@ -433,11 +493,50 @@ async function runRotate(root: string, env: string, opts: {
     // A database with no branch for this environment comes back as skipped.
     allResults.push(...await rotateDatabase(db, env, adapters, dryRun))
   }
-  for (const secret of secrets) {
-    allResults.push(...await rotateSecret(secret, env, adapters, dryRun))
+  // A new service account is named apart from those on record, and the one
+  // it replaces is the last of them for the same secret.
+  const serviceAccounts = dryRun ? [] : knownServiceAccounts(root)
+  const reminders: SupersededReminder[] = []
+  const printReminders = (): void => {
+    for (const reminder of reminders) {
+      for (const line of reminder.lines) console.log(line)
+    }
+  }
+  try {
+    for (const secret of secrets) {
+      const outcomes = await rotateSecret(secret, env, adapters, dryRun, {
+        accountNamesInUse: serviceAccounts.map((account) => account.accountName),
+      })
+      allResults.push(...outcomes)
+      for (const { serviceAccount: created } of outcomes) {
+        if (!created) continue
+        // The token is stored. Record the account at once, before a later
+        // rotation of this run can fail; a record that cannot be written is
+        // not a reason to fail a rotation that is done.
+        try {
+          recordServiceAccount(root, env, secret.name, created)
+        } catch (err) {
+          console.warn(`Warning: could not record the new service account in ${serviceAccountsFile(root)} (${(err as Error).message}). `
+            + `The list of superseded accounts will not show the account it replaced, nor ${created.accountName} once a rotation replaces it.`)
+        }
+        const earlier = serviceAccounts.filter((account) => account.env === env && account.secret === secret.name)
+        reminders.push(supersededReminder(env, secret.name, secret.opServiceAccount!.accountName, created, earlier))
+        progress.revokeNote = reminders.flatMap((reminder) => reminder.notification ?? []).join(' ')
+        serviceAccounts.push({ env, secret: secret.name, ...created })
+      }
+    }
+  } catch (err) {
+    // A later secret ended the run before its summary. The accounts created
+    // before it are in use, and the ones they replaced still work: say so all the same.
+    printReminders()
+    throw err
   }
 
   printRotation(allResults)
+
+  // A rotation does not end the account it replaces: say which one that is.
+  printReminders()
+  const revokeNote = progress.revokeNote
 
   if (pendingClear && dryRun) {
     console.log(`--clear-previous: with --apply, the previous client secret of ${clearLabel} is cleared once the new value is in the database.`)
@@ -447,6 +546,8 @@ async function runRotate(root: string, env: string, opts: {
   if (!opts.due) {
     // Check for stale external secrets that need manual rotation
     printStalenessWarnings(checkStaleness(rotationConfig.secrets, env, root))
+    // The earlier ones; what this run replaced is named above.
+    printSupersededAccounts(root, env, { named: reminders.flatMap((reminder) => reminder.named ?? []) })
   }
 
   // Record successful rotations, even when others failed, so a retry only
@@ -462,7 +563,7 @@ async function runRotate(root: string, env: string, opts: {
     // The reconcile below is not reached, so the database keeps both values.
     if (pendingClear && opts.apply) console.error(`The previous client secret of ${clearLabel} was not cleared.`)
     if (opts.notify) {
-      await notify('environment-manager', `Rotation failed in ${env}: ${failed.map((r) => r.name).join(', ')}. See the log.`)
+      await notify('environment-manager', `Rotation failed in ${env}: ${failed.map((r) => r.name).join(', ')}. See the log.${revokeNote ? ` ${revokeNote}` : ''}`)
     }
     process.exit(1)
   }
@@ -526,7 +627,10 @@ async function runRotate(root: string, env: string, opts: {
     const clearNote = !pendingClear ? ''
       : clearFailure ? `. The previous client secret of ${pendingClear.name} was NOT cleared: see the log`
         : `. The previous client secret of ${pendingClear.name} was cleared`
-    await notify('environment-manager', `Rotated in ${env}: ${rotated.join(', ')}${clearNote}${needsSync ? `. Run \`environment-manager sync ${env} --apply\` in the repository.` : ''}`)
+    const syncNote = needsSync ? `. Run \`environment-manager sync ${env} --apply\` in the repository.` : ''
+    // The short form of what the log says about the service account a rotation replaced. Names only: no token.
+    const revoke = revokeNote ? `${syncNote ? '' : '.'} ${revokeNote}` : ''
+    await notify('environment-manager', `Rotated in ${env}: ${rotated.join(', ')}${clearNote}${syncNote}${revoke}`)
   }
 
   // The rotation itself is done and recorded; what was asked for with --clear-previous is not.
@@ -602,6 +706,40 @@ program
     console.log(`Recorded ${name} as rotated in ${env} now.`)
   })
 
+program
+  .command('mark-revoked')
+  .argument('<env>', 'The environment the service account was created for')
+  .argument('<secret>', 'Name of the op-service-account secret the account was created for')
+  .argument('<account-name>', 'Name of the service account, as `rotate` and the list of superseded accounts print it')
+  .description('Record that a superseded 1Password service account was revoked on 1Password.com, which takes it off the list of superseded accounts')
+  .addHelpText('after', `
+Rotating an op-service-account secret creates a new service account and leaves
+the one it replaces valid until it expires. \`rotate\`, \`sync\` and \`schedule status\`
+list such accounts until they expire or are marked here.
+
+Revoke the account on 1Password.com first. This command only edits the record,
+service-accounts.json, beside the rotation history: it revokes nothing, does not
+check with 1Password that the account is gone, and never runs \`op\`. It does not
+read rotation.yaml either, so it works for a secret that is no longer defined.`)
+  .action((env: string, secret: string, accountName: string) => {
+    const root = getRepoRoot()
+    const result = markServiceAccountRevoked(root, env, secret, accountName)
+    if (result.status === 'not-found') {
+      console.error(`Error: no service account "${accountName}" is on record for ${secret} in ${env}.`)
+      console.error(result.known.length
+        ? `On record for ${secret} in ${env}: ${result.known.join(', ')}`
+        : `Nothing is on record for ${secret} in ${env}: check the two names, and run this in the repository the account was created from.`)
+      console.error('Nothing was changed.')
+      process.exit(1)
+    }
+    if (result.status === 'already-marked') {
+      console.log(`${accountName} (${secret}, ${env}) was already marked as revoked, on ${result.revokedAt!.slice(0, 10)}.`)
+      return
+    }
+    console.log(`Marked ${accountName} (${secret}, ${env}) as revoked: it is off the list of superseded accounts.`)
+    console.log('Only the record was changed. Nothing was revoked or checked with 1Password: revoke the account on 1Password.com if you have not.')
+  })
+
 const schedule = program
   .command('schedule')
   .description('Run `rotate <env> --due --apply --yes` at login and daily via a macOS LaunchAgent')
@@ -648,6 +786,9 @@ schedule
   .command('status')
   .argument('<env>', 'The environment the LaunchAgent was installed for')
   .description('Show whether the LaunchAgent is installed, its pinned release, whether rotation.yaml or the schedule\'s copy of it changed since install, and recent log lines')
+  .addHelpText('after', `
+After the intervals it lists the 1Password service accounts that a rotation
+replaced and that are still valid; see \`mark-revoked --help\`.`)
   .action(async (env: string) => {
     const root = getRepoRoot()
     // The intervals below are read from rotation.yaml: refuse one that is not valid first.
@@ -674,6 +815,8 @@ schedule
         console.log(`    ${i.name}: every ${i.rotationIntervalDays}d, last ${last ? last.slice(0, 10) : 'never'}`)
       }
     }
+    // Service accounts that a rotation, scheduled or not, replaced and that are still valid.
+    printSupersededAccounts(root, env, { indent: '  ' })
   })
 
 program

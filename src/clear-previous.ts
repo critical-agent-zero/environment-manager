@@ -19,7 +19,7 @@ export interface ClearPreviousResult {
 }
 
 /** One word of a command line, quoted when a shell would split or expand it. */
-function shellWord(word: string): string {
+export function shellWord(word: string): string {
   return /^[A-Za-z0-9_.@%+=:,/-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`
 }
 

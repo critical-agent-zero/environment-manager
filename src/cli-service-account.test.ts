@@ -195,7 +195,8 @@ describe('an op-service-account entry chooses where its token goes', () => {
 
       expect(code).toBe(0)
       expect(out).toMatch(/^\+ op-token\/production\s+ok/m)
-      expect(opCalls()[0]).toBe('op service-account create my-app-automation --expires-in=90d --vault=My Vault:read_items --raw')
+      // The account is created under accountName and the UTC date and time of the rotation.
+      expect(opCalls()[0]).toMatch(/^op service-account create my-app-automation-\d{8}T\d{6}Z --expires-in=90d --vault=My Vault:read_items --raw$/)
       expect(opCalls()[1]).toBe(`op item edit Service account credential[concealed]=${TOKEN}`)
       expect(out).toContain('+ OP_SERVICE_ACCOUNT_TOKEN (my-org/my-app [production-deploy]): updated')
       expect(writes()[0]).toBe(`PUT ${ENVIRONMENT_PATH}/secrets/OP_SERVICE_ACCOUNT_TOKEN`)
@@ -240,7 +241,7 @@ describe('an op-service-account entry chooses where its token goes', () => {
       expect(code).toBe(0)
       expect(out).toMatch(/^\+ op-token\/production\s+ok/m)
       expect(recordedCalls()).toEqual([
-        'op service-account create my-app-automation --expires-in=90d --vault=My Vault:read_items --raw',
+        expect.stringMatching(/^op service-account create my-app-automation-\d{8}T\d{6}Z --expires-in=90d --vault=My Vault:read_items --raw$/),
         `op item edit Service account credential[concealed]=${TOKEN}`,
       ])
       expectNoSettingsFile(out)

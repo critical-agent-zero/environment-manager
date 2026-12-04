@@ -707,6 +707,162 @@ describe('rotateSecret', () => {
     expect(results[0].status).toBe('ok')
   })
 
+  describe('op-service-account: without settingsLocalPath', () => {
+    const entry: SecretRotationConfig = {
+      name: 'op-sa-token',
+      type: 'op-service-account',
+      opServiceAccount: {
+        accountName: 'a', vault: 'V', permissions: 'read_items', expiresIn: '90d',
+        githubRepo: 'o/r', githubSecretName: 'T', githubEnvironment: 'production-deploy',
+      },
+      onePassword: { itemId: 'op-item', field: 'op_token' },
+      environments: ['production'],
+    }
+
+    /** Rotates `entry` with a file system that records every use, and returns what was printed. */
+    async function rotateRecorded(): Promise<{ status: string; printed: string; fsCalls: number }> {
+      const { execFile } = await import('node:child_process')
+      vi.mocked(execFile).mockImplementation(
+        ((...args: unknown[]) => Promise.resolve({ stdout: args[0] === 'op' ? 'ops_no_file\n' : '', stderr: '' })) as never,
+      )
+      const fs = { existsSync: vi.fn(() => false), mkdirSync: vi.fn(), readFileSync: vi.fn(() => '{}'), writeFileSync: vi.fn(), chmodSync: vi.fn() }
+      vi.doMock('node:fs', () => fs)
+      const printed: string[] = []
+      const spies = (['log', 'warn', 'error'] as const).map((level) =>
+        vi.spyOn(console, level).mockImplementation((...args: unknown[]) => { printed.push(args.join(' ')) }))
+      try {
+        const { rotateSecret } = await import('./rotate.js')
+        const results = await rotateSecret(entry, 'production', adapters, false)
+        return {
+          status: results[0].status,
+          printed: printed.join('\n'),
+          fsCalls: Object.values(fs).reduce((n, fn) => n + fn.mock.calls.length, 0),
+        }
+      } finally {
+        for (const spy of spies) spy.mockRestore()
+      }
+    }
+
+    it('stores the token in 1Password, and neither writes nor names a settings file', async () => {
+      const { status, printed, fsCalls } = await rotateRecorded()
+
+      expect(status).toBe('ok')
+      expect(adapters.secrets.write).toHaveBeenCalledWith('op-item', 'op_token', 'ops_no_file')
+      expect(fsCalls).toBe(0)
+      expect(printed).toContain('Creating new 1Password service account "a"')
+      expect(printed).not.toMatch(/undefined|settings|Updated|sync/i)
+    })
+
+    it('in a scheduled run, says nothing about a settings file to update later', async () => {
+      process.env.EM_SCHEDULED = '1'
+      try {
+        const { status, printed, fsCalls } = await rotateRecorded()
+
+        expect(status).toBe('ok')
+        expect(adapters.secrets.write).toHaveBeenCalledWith('op-item', 'op_token', 'ops_no_file')
+        expect(fsCalls).toBe(0)
+        expect(printed).not.toMatch(/undefined|settings|Scheduled run|sync/i)
+      } finally {
+        delete process.env.EM_SCHEDULED
+      }
+    })
+
+    it('and without onePassword, creates no account: its token would be kept nowhere', async () => {
+      const { execFile } = await import('node:child_process')
+      vi.mocked(execFile).mockClear()
+      const { rotateSecret } = await import('./rotate.js')
+      const { onePassword: _none, ...withoutField } = entry
+
+      const results = await rotateSecret(withoutField, 'production', adapters, false)
+
+      expect(results).toEqual([{
+        name: 'op-sa-token',
+        env: 'production',
+        status: 'error',
+        error: 'op-service-account has nowhere to keep the new token: give the entry `onePassword`, or `opServiceAccount.settingsLocalPath`',
+      }])
+      expect(vi.mocked(execFile)).not.toHaveBeenCalled()
+      expect(adapters.secrets.write).not.toHaveBeenCalled()
+    })
+  })
+
+  it('op-service-account: with a settings file and no onePassword, the token is kept in that file, as before', async () => {
+    const { execFile } = await import('node:child_process')
+    vi.mocked(execFile).mockImplementation(
+      ((...args: unknown[]) => Promise.resolve({ stdout: args[0] === 'op' ? 'ops_file_only\n' : '', stderr: '' })) as never,
+    )
+    const writeFileSync = vi.fn()
+    vi.doMock('node:fs', () => ({ existsSync: () => false, mkdirSync: vi.fn(), readFileSync: () => '{}', writeFileSync, chmodSync: vi.fn() }))
+
+    const { rotateSecret } = await import('./rotate.js')
+    const results = await rotateSecret({
+      name: 'op-sa-token',
+      type: 'op-service-account',
+      opServiceAccount: { accountName: 'a', vault: 'V', permissions: 'read_items', expiresIn: '90d', settingsLocalPath: '.claude/settings.local.json' },
+      environments: ['production'],
+    }, 'production', adapters, false)
+
+    expect(results[0].status).toBe('ok')
+    expect(adapters.secrets.write).not.toHaveBeenCalled()
+    expect(JSON.parse(writeFileSync.mock.calls[0][1])).toEqual({ env: { OP_SERVICE_ACCOUNT_TOKEN: 'ops_file_only' } })
+  })
+
+  describe('op-service-account: with a settings file and no onePassword, when the file will not take the token', () => {
+    const fileOnly: SecretRotationConfig = {
+      name: 'op-sa-token',
+      type: 'op-service-account',
+      opServiceAccount: { accountName: 'a', vault: 'V', permissions: 'read_items', expiresIn: '90d', settingsLocalPath: '.claude/settings.local.json' },
+      environments: ['production'],
+    }
+
+    it('in a scheduled run, creates no account: the run does not write the file', async () => {
+      const { execFile } = await import('node:child_process')
+      const writeFileSync = vi.fn()
+      vi.doMock('node:fs', () => ({ existsSync: () => true, mkdirSync: vi.fn(), readFileSync: () => '{}', writeFileSync, chmodSync: vi.fn() }))
+      process.env.EM_SCHEDULED = '1'
+      try {
+        const { rotateSecret } = await import('./rotate.js')
+
+        const results = await rotateSecret(fileOnly, 'production', adapters, false)
+
+        expect(results).toEqual([{
+          name: 'op-sa-token',
+          env: 'production',
+          status: 'error',
+          error: 'op-service-account has nowhere to keep the new token in a scheduled run, which does not write .claude/settings.local.json: '
+            + 'give the entry `onePassword`, or rotate it in the repository with `environment-manager rotate production --apply --secret op-sa-token`',
+        }])
+        expect(vi.mocked(execFile)).not.toHaveBeenCalled()
+        expect(writeFileSync).not.toHaveBeenCalled()
+      } finally {
+        delete process.env.EM_SCHEDULED
+      }
+    })
+
+    it('creates no account when the file is there and is not JSON', async () => {
+      const { execFile } = await import('node:child_process')
+      const writeFileSync = vi.fn()
+      vi.doMock('node:fs', () => ({
+        existsSync: () => true, mkdirSync: vi.fn(), writeFileSync, chmodSync: vi.fn(),
+        readFileSync: () => '// a comment\n{ "env": { "OP_SERVICE_ACCOUNT_TOKEN": "ops_token_in_use" } }',
+      }))
+      const { rotateSecret } = await import('./rotate.js')
+
+      const results = await rotateSecret(fileOnly, 'production', adapters, false)
+
+      expect(results).toEqual([{
+        name: 'op-sa-token',
+        env: 'production',
+        status: 'error',
+        // Not what the parser says: that quotes the file, which may hold the token in use.
+        error: '.claude/settings.local.json cannot be read (it is not valid JSON), and it is the only place this entry keeps the new token: '
+          + 'fix the file, or give the entry `onePassword`',
+      }])
+      expect(vi.mocked(execFile)).not.toHaveBeenCalled()
+      expect(writeFileSync).not.toHaveBeenCalled()
+    })
+  })
+
   it('op-service-account: an accountName that op would read as an option creates nothing', async () => {
     const { execFile } = await import('node:child_process')
     const { rotateSecret } = await import('./rotate.js')

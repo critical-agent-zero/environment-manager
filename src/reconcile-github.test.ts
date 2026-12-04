@@ -196,6 +196,59 @@ describe('reconcileGitHubSecrets', () => {
     expect(ciSecrets.upsertSecret).toHaveBeenCalledWith('acme', 'app', 'OP_TOKEN', 'sa-token')
   })
 
+  describe('an op-service-account entry that chooses where its token goes', () => {
+    const account = { accountName: 'my-app-automation', vault: 'My Vault', permissions: 'read_items', expiresIn: '90d' }
+    const entry = (
+      opServiceAccount: Partial<NonNullable<SecretRotationConfig['opServiceAccount']>>,
+      github?: SecretRotationConfig['github'],
+    ): SecretRotationConfig[] => [{
+      name: 'op-token',
+      type: 'op-service-account',
+      opServiceAccount: { ...account, ...opServiceAccount },
+      onePassword: { itemId: 'Service account', field: 'credential' },
+      ...(github ? { github } : {}),
+      environments: ['production'],
+    }]
+
+    it('with githubEnvironment, writes the token and its fingerprint to that environment and nothing at repository level', async () => {
+      const ciSecrets = mockCiSecrets()
+      const results = await reconcileGitHubSecrets(
+        entry({ githubRepo: 'my-org/my-app', githubSecretName: 'OP_SERVICE_ACCOUNT_TOKEN', githubEnvironment: 'production-deploy' }),
+        'production', ciSecrets, mockReadSecret('ops_token'),
+      )
+
+      expect(vi.mocked(ciSecrets.getFingerprint).mock.calls).toEqual([['my-org', 'my-app', 'OP_SERVICE_ACCOUNT_TOKEN', 'production-deploy']])
+      expect(vi.mocked(ciSecrets.upsertSecret).mock.calls).toEqual([['my-org', 'my-app', 'OP_SERVICE_ACCOUNT_TOKEN', 'ops_token', 'production-deploy']])
+      expect(vi.mocked(ciSecrets.upsertFingerprint).mock.calls).toEqual([
+        ['my-org', 'my-app', 'OP_SERVICE_ACCOUNT_TOKEN', computeFingerprint('ops_token'), 'production-deploy'],
+      ])
+      expect(results).toEqual([{ secretName: 'OP_SERVICE_ACCOUNT_TOKEN', repo: 'my-org/my-app', githubEnvironment: 'production-deploy', status: 'updated' }])
+    })
+
+    it('without githubRepo and githubSecretName, writes nothing and does not read the token', async () => {
+      const ciSecrets = mockCiSecrets()
+      const reader = mockReadSecret('ops_token')
+      const results = await reconcileGitHubSecrets(entry({ settingsLocalPath: '.claude/settings.local.json' }), 'production', ciSecrets, reader)
+
+      expect(results).toEqual([])
+      expect(reader).not.toHaveBeenCalled()
+      expect(ciSecrets.getFingerprint).not.toHaveBeenCalled()
+      expect(ciSecrets.upsertSecret).not.toHaveBeenCalled()
+      expect(ciSecrets.upsertFingerprint).not.toHaveBeenCalled()
+    })
+
+    it('without the pair, uses the `github` targets alone', async () => {
+      const ciSecrets = mockCiSecrets()
+      const results = await reconcileGitHubSecrets(
+        entry({}, [{ owner: 'my-org', repo: 'my-app', githubEnvironment: 'production-deploy', secretName: 'OP_TOKEN' }]),
+        'production', ciSecrets, mockReadSecret('ops_token'),
+      )
+
+      expect(vi.mocked(ciSecrets.upsertSecret).mock.calls).toEqual([['my-org', 'my-app', 'OP_TOKEN', 'ops_token', 'production-deploy']])
+      expect(results).toEqual([{ secretName: 'OP_TOKEN', repo: 'my-org/my-app', githubEnvironment: 'production-deploy', status: 'updated' }])
+    })
+  })
+
   it('appends _preview to 1Password field for preview env', async () => {
     const reader: SecretReader = vi.fn(async () => 'value')
     const ciSecrets = mockCiSecrets()

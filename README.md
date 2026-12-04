@@ -106,6 +106,7 @@ secrets:
   - **Exit codes:** `verify` and `sync` report a failing GitHub target and carry on with the others, then exit 1. That includes `sync` preview and `sync --apply`, so a scripted sync against a missing environment fails rather than "succeeding" without writing. A preview's mismatch is not a failure.
 - **Two kinds of environment:** `githubEnvironment` is a GitHub environment of the repository. It is not one of this tool's `environments` (`production`, `preview`), which pick the 1Password field and the run. A target with `environment:` is refused, so a typo can't quietly write a repository secret instead.
 - **Output:** the environment appears beside the repository, for example `my-org/my-app [production-deploy]`.
+- **A 1Password service account token** names its environment inside its own block, with `opServiceAccount.githubEnvironment`; see [Where the token goes](#where-the-token-goes).
 
 **Token permissions for environment targets:**
 - **Classic token:** the `repo` scope.
@@ -146,7 +147,7 @@ npx environment-manager rotate production --apply --secret session-secret  # rot
 
 `--secret <name>` and `--service <name>` select only what they name: `--secret` rotates that secret and no [database](#neon-databases), `--service` that database and no secret, and the two together exactly those two. Without either, `rotate` selects every secret and every database; `--mode secrets` or `--mode db` keeps it to one kind. A name that `rotation.yaml` does not define is an error, and nothing is rotated. Of what is selected, a secret is rotated only if it lists the [environment](#environments), and a database only if it has a branch for it.
 
-A rotation writes the new value to 1Password first, then pushes the secrets it rotated to GitHub and updates any OIDC databases, so they change in the same step. A rotated `op-service-account` token is also written to its Claude Code settings file, except in a scheduled run. [Claude Code MCP servers](#claude-code-mcp-servers) are only updated by `sync --apply`. Anything else that reads the secret, such as a `.env` file on a server, picks up the new value the next time you render it.
+A rotation writes the new value to 1Password first, then pushes the secrets it rotated to GitHub and updates any OIDC databases, so they change in the same step. A rotated `op-service-account` token is also written to its Claude Code settings file when the entry names one, except in a scheduled run. [Claude Code MCP servers](#claude-code-mcp-servers) are only updated by `sync --apply`. Anything else that reads the secret, such as a `.env` file on a server, picks up the new value the next time you render it.
 
 `rotationIntervalDays` says how often a secret or a database password should change. `rotate --due` rotates only the secrets and databases that are overdue. Combined with `--secret`, `--service` or `--mode`, it rotates what is both selected and overdue: `rotate production --due --secret session-secret` reports "nothing due" when that secret is not yet due, even if a database is. For secrets you rotate by hand, run `npx environment-manager record production deploy-key` afterwards to restart the clock; `sync` and `rotate` warn about any that are overdue.
 
@@ -171,7 +172,7 @@ The agent does not run from your repository. `install` copies two things into `~
 
 The agent uses only those copies, so pulling a commit or checking out a branch never changes what it does, and it works even when the repository is in a folder macOS keeps background jobs out of, such as `~/Documents`. After you change `rotation.yaml` or upgrade the package, run `schedule install` again. `schedule status` tells you when the repository's `rotation.yaml` no longer matches the copy. `install` refuses a `rotation.yaml` that is [not valid](#rules-for-rotationyaml) before it copies it.
 
-A scheduled rotation of an `op-service-account` secret cannot update the settings file in your repository. Run `npx environment-manager sync production --apply` there afterwards; the notification reminds you.
+A scheduled rotation of an `op-service-account` secret cannot update the settings file in your repository. Run `npx environment-manager sync production --apply` there afterwards; the notification reminds you. An entry without `settingsLocalPath` has no settings file, and needs no sync afterwards.
 
 On other systems, run `npx environment-manager rotate production --due --apply` from cron or a CI schedule.
 
@@ -205,7 +206,7 @@ The file is a mapping, and its `databases` and `secrets` are lists. Each entry n
 | secret | `onePassword` | Optional. When it is there, it needs `itemId` and `field`. |
 | secret | `github` | Optional: a list of targets, each with `owner`, `repo` and `secretName`. |
 | secret | `claudeCode` | Optional: a list of mappings; see [Claude Code MCP servers](#claude-code-mcp-servers). |
-| secret | `opServiceAccount` | Optional; see [1Password service account tokens](#1password-service-account-tokens). |
+| secret | `opServiceAccount` | Optional. When it is there, it needs `accountName`, `vault`, `permissions` and `expiresIn`; see [1Password service account tokens](#1password-service-account-tokens). |
 | database | `name` | Required. |
 | database | `neon` | Required, with `projectId`, `roleName` and at least one branch: `productionBranchId`, `previewBranchId` or an entry under `branches`. |
 | database | `onePassword` | Required, with `itemId` and `field`. |
@@ -222,12 +223,14 @@ Some values become part of an API address, an argument of the `op` command or th
 | `neon.roleName` | Never `.` or `..`, and no control characters. |
 | `onePassword.itemId` and `onePassword.field` | Not empty, and not starting with `-`, which `op` would read as an option. |
 | `opServiceAccount.accountName` | Not empty, and not starting with `-`. |
-| `opServiceAccount.githubRepo` | The owner and the repository each follow the rule for `owner` and `repo`. |
+| `opServiceAccount.vault`, `opServiceAccount.permissions` and `opServiceAccount.expiresIn` | Not empty. Each is text: write `expiresIn: 90d`, not `expiresIn: 90`. |
+| `opServiceAccount.githubRepo` | One owner and one repository, as `owner/repo`. Each follows the rule for `owner` and `repo`. |
 | `opServiceAccount.githubSecretName` | The rule for `secretName`. |
+| `opServiceAccount.githubEnvironment` | The rule for `githubEnvironment` of a `github` target. |
 | `opServiceAccount.settingsLocalPath` | A relative path to a file inside the repository. An absolute path is refused, and so is one that leaves the repository through `..`. |
 | `mcpServer`, and `envVar` or `header`, of a `claudeCode` mapping | Not empty, and not `__proto__`, which cannot be set as a key of `~/.claude.json`. Each mapping needs `mcpServer` and at least one of the other two. |
 
-The `opServiceAccount` rules apply to the keys that are there.
+In an `opServiceAccount` block, `settingsLocalPath`, `githubRepo`, `githubSecretName` and `githubEnvironment` can be left out, and their rules apply when they are there. A key that is there needs a value. The keys that depend on each other are listed under [Where the token goes](#where-the-token-goes).
 
 When a request is built, each of these names is also encoded as one segment of the address, so a name can never move a request to another path.
 
@@ -344,7 +347,7 @@ When the secret changes, the old value moves to `previous_client_secret`, so a p
 
 ## 1Password service account tokens
 
-A [1Password service account](https://developer.1password.com/docs/service-accounts/) lets `op` read a vault without a signed-in person: in CI, and in Claude Code sessions. An `op-service-account` entry creates the account's token when it is rotated, and puts it in both places.
+A [1Password service account](https://developer.1password.com/docs/service-accounts/) lets `op` read a vault without a signed-in person: in CI, and in Claude Code sessions. An `op-service-account` entry creates the account's token when it is rotated, and puts it where the entry says: in a GitHub Actions secret, in a Claude Code settings file, or in both.
 
 ```yaml
 secrets:
@@ -363,29 +366,90 @@ secrets:
     environments: [production]
 ```
 
-`onePassword` names the item and field where the token itself is kept. Every `opServiceAccount` key is required:
+`onePassword` names the item and field where the token itself is kept. The first four `opServiceAccount` keys describe the account and are required. The others say where the token goes, and each can be left out:
 
-| key | meaning |
-| --- | --- |
-| `accountName` | The name `rotate` gives the service account it creates. Every rotation creates a new account and passes this same name. It cannot start with `-`. |
-| `vault` | The vault the account can use. It gets no other vault. |
-| `permissions` | What the account may do in that vault: `read_items`, or a comma-separated list such as `read_items,write_items`. See [What to grant](#what-to-grant). |
-| `expiresIn` | How long the new token is valid, as `op` writes a duration: `90d`, `12w`, `2160h`. Make it longer than `rotationIntervalDays`, or the token expires before it is replaced. |
-| `settingsLocalPath` | The Claude Code settings file that receives the token, as `env.OP_SERVICE_ACCOUNT_TOKEN`. A path from the repository root, usually `.claude/settings.local.json`: it must be relative and stay inside the repository. The file is created if it is missing, and its other settings are kept. |
-| `githubRepo` | The repository, as `owner/repo`, that receives the token as a repository secret. The owner and the repository may contain letters, digits, `.`, `_` and `-`. |
-| `githubSecretName` | The name of that secret, usually `OP_SERVICE_ACCOUNT_TOKEN`: letters, digits and `_`, not starting with a digit. |
+| key | | meaning |
+| --- | --- | --- |
+| `accountName` | required | The name `rotate` gives the service account it creates. Every rotation creates a new account and passes this same name. It cannot start with `-`. |
+| `vault` | required | The vault the account can use. It gets no other vault. |
+| `permissions` | required | What the account may do in that vault: `read_items`, or a comma-separated list such as `read_items,write_items`. See [What to grant](#what-to-grant). |
+| `expiresIn` | required | How long the new token is valid, as `op` writes a duration: `90d`, `12w`, `2160h`. Make it longer than `rotationIntervalDays`, or the token expires before it is replaced. |
+| `settingsLocalPath` | optional | The Claude Code settings file that receives the token, as `env.OP_SERVICE_ACCOUNT_TOKEN`. A path from the repository root, usually `.claude/settings.local.json`: it must be relative and stay inside the repository. The file is created if it is missing, and its other settings are kept. Without this key, no settings file is written. |
+| `githubRepo` | optional, with `githubSecretName` | The repository, as `owner/repo`, that receives the token as an Actions secret. The owner and the repository may contain letters, digits, `.`, `_` and `-`. |
+| `githubSecretName` | optional, with `githubRepo` | The name of that secret, usually `OP_SERVICE_ACCOUNT_TOKEN`: letters, digits and `_`, not starting with a digit. |
+| `githubEnvironment` | optional, needs the two keys above | A GitHub environment of `githubRepo`. The secret and its fingerprint then go to that environment only, and nothing is written at repository level. Without this key, the secret is a repository secret. |
 
 `rotation.yaml` is refused when one of these values breaks its rule, for example a `settingsLocalPath` of `../settings.json` or `/tmp/settings.json`, which would put the token outside the repository; see [Rules for rotation.yaml](#rules-for-rotationyaml).
 
 What each command does with the entry:
 
-- **`rotate <env> --apply`** runs `op service-account create <accountName> --expires-in <expiresIn> --vault <vault>:<permissions>`, stores the new token in the `onePassword` field, writes it to the settings file and pushes it to the GitHub secret. Creating a service account needs a signed-in person, so the entry is refused while `OP_SERVICE_ACCOUNT_TOKEN` is set. A [scheduled](#scheduled-rotation-on-macos) run leaves the settings file alone.
-- **`sync <env> --apply`** reads the token from 1Password and writes it to the GitHub secret and to the settings file.
+- **`rotate <env> --apply`** runs `op service-account create <accountName> --expires-in <expiresIn> --vault <vault>:<permissions>` and stores the new token in the `onePassword` field. It then writes the token to the settings file and pushes it to the GitHub secret, for each of the two the entry names. Creating a service account needs a signed-in person, so the entry is refused while `OP_SERVICE_ACCOUNT_TOKEN` is set. A [scheduled](#scheduled-rotation-on-macos) run leaves the settings file alone.
+- **`sync <env> --apply`** reads the token from 1Password and writes it to the GitHub secret and to the settings file, for each of the two the entry names.
 - **`verify <env>`** checks the GitHub secret's fingerprint, as for any other GitHub target.
+
+`rotate` reports an `op-service-account` entry that has no `opServiceAccount` block as failed, and creates nothing for it. `sync` and `verify` treat such an entry like an `external` secret.
 
 Claude Code sets the `env` entries of its settings for the session and for every command the session runs. So with the token in the settings file, `op` in a Claude Code session in that repository acts as the service account.
 
 The account that a rotation replaces stays valid until it expires; see [Security notes](#security-notes).
+
+### Where the token goes
+
+Every rotation stores the token in the entry's `onePassword` field. From there it goes to the places the entry names:
+
+| the entry has | the token goes to |
+| --- | --- |
+| `settingsLocalPath` | That settings file. |
+| `githubRepo` and `githubSecretName` | A repository secret of that name, with its fingerprint in a repository variable. |
+| those two and `githubEnvironment` | A secret of that GitHub environment, with its fingerprint in a variable of the same environment. Nothing at repository level. |
+| a `github:` list | Each target of the list, as for any other secret, in addition to the above. |
+| none of these | 1Password only. |
+
+Give the entry `onePassword`. `sync` and `verify` read the token from there, so without it the token reaches no GitHub secret, and the settings file that `rotate --apply` writes is its only copy. An entry with neither `onePassword` nor `settingsLocalPath` would keep the token nowhere: `rotate --apply` reports it as failed and creates no account. It does the same for an entry with `settingsLocalPath` only, in a [scheduled run](#scheduled-rotation-on-macos), which does not write that file, and when the file is there and is not valid JSON.
+
+A repository secret can be read by a workflow run on any branch, and this token can read a whole vault. `githubEnvironment` keeps it to the workflow jobs that name the environment, which GitHub can limit to chosen branches and reviewers; see [Environment secrets](#environment-secrets) for how such a target is written, verified and reported, and for the token permissions it needs:
+
+```yaml
+secrets:
+  - name: op-token-ci
+    type: op-service-account
+    rotationIntervalDays: 60
+    opServiceAccount:
+      accountName: my-app-ci
+      vault: My Vault
+      permissions: read_items
+      expiresIn: 90d
+      githubRepo: my-org/my-app
+      githubSecretName: OP_SERVICE_ACCOUNT_TOKEN
+      githubEnvironment: production-deploy
+    onePassword: { itemId: "Service account (CI)", field: "credential" }
+    environments: [production]
+```
+
+- **The environment must already exist**, as for any environment target. A missing one is reported on that target, and `sync` and `verify` exit 1.
+- **Only jobs that name the environment receive the token.** A workflow job gets an environment's secrets when it declares `environment: production-deploy`. In every other job, `secrets.OP_SERVICE_ACCOUNT_TOKEN` no longer comes from this entry.
+- **The old repository secret stays until you delete it.** Adding `githubEnvironment` to an entry that was synced before moves nothing: the tool stops writing the repository secret `OP_SERVICE_ACCOUNT_TOKEN` and its repository variable `OP_SERVICE_ACCOUNT_TOKEN__FINGERPRINT`, and leaves both where they are. Until they are deleted, a job that does not name the environment still reads the repository secret: the token of the last sync before the change, which stays valid until its service account expires. After the first `sync --apply` or rotation with the new key, delete both by hand:
+
+  ```sh
+  gh secret delete OP_SERVICE_ACCOUNT_TOKEN --repo my-org/my-app
+  gh variable delete OP_SERVICE_ACCOUNT_TOKEN__FINGERPRINT --repo my-org/my-app
+  ```
+
+  The same holds when `githubRepo` and `githubSecretName` are removed from an entry, and for a settings file whose `settingsLocalPath` is removed: the tool stops writing them and deletes nothing.
+
+`rotation.yaml` is [refused](#rules-for-rotationyaml), before anything is created or written, when the block
+
+- lacks `accountName`, `vault`, `permissions` or `expiresIn`;
+- has `githubRepo` without `githubSecretName`, or the other way round;
+- has `githubEnvironment` without those two;
+- has a `githubRepo` that is not `owner/repo`;
+- has a `settingsLocalPath` or a `githubEnvironment` with no value;
+- has `environment`, which is not a key: it would be ignored, and the token written as a repository secret. A GitHub environment is named with `githubEnvironment`.
+
+```
+Error: config validation failed:
+  x secret "op-token": opServiceAccount has `environment`; a GitHub environment is named with `githubEnvironment` (the secret's own `environments` list is something else)
+```
 
 ### What to grant
 
@@ -399,9 +463,26 @@ A token reaches whatever its `vault` and `permissions` allow, from every place i
 
 ### One token for CI and local sessions
 
-One entry always writes both a settings file and a repository secret, so today CI and your local Claude Code sessions hold the same token. A leak from either place exposes what both can reach. Separate accounts are better: each gets only the vault and permissions it needs, and one can be replaced without the other.
+An entry with both `settingsLocalPath` and a GitHub secret gives CI and your local Claude Code sessions the same token. A leak from either place exposes what both can reach. Separate accounts are better: each gets only the vault and permissions it needs, and one can be replaced without the other.
 
-An entry that serves CI only, through a GitHub environment secret, is not possible yet; it is tracked in [issue #14](https://github.com/critical-labs/environment-manager/issues/14). Until then, a CI token can be kept apart by hand: create its service account yourself, store the token in 1Password, and list it as an `external` secret with its own `github:` target, which can name a `githubEnvironment` (see [Environment secrets](#environment-secrets)). The tool syncs and verifies that token but never rotates it or writes it to a settings file. The `op-service-account` entry still writes its own repository secret.
+Use one entry for each. The entry for CI names the GitHub secret, in an environment, and no settings file, as `op-token-ci` does under [Where the token goes](#where-the-token-goes). The entry for local sessions names the settings file and no GitHub secret:
+
+```yaml
+secrets:
+  - name: op-token-local
+    type: op-service-account
+    rotationIntervalDays: 60
+    opServiceAccount:
+      accountName: my-app-local
+      vault: My Vault
+      permissions: read_items
+      expiresIn: 90d
+      settingsLocalPath: .claude/settings.local.json
+    onePassword: { itemId: "Service account (local)", field: "credential" }
+    environments: [production]
+```
+
+Give the two entries different `onePassword` items, or different fields of one item: each rotation overwrites its own field.
 
 ## Claude Code MCP servers
 
@@ -438,7 +519,7 @@ secrets:
 - **Fingerprints.** `verify` relies on truncated SHA-256 fingerprints stored as GitHub repository variables. They do not reveal long random secrets, but they would let someone with read access confirm a guess at a short or predictable one.
 - **Secrets on disk.** Three kinds of file receive secret values in plaintext:
   - **`.env` files**, written by `render` to the path given with `--out` (`./.env` by default). Mode `0600`, set on every write.
-  - **The Claude Code settings file** at `opServiceAccount.settingsLocalPath`, which holds the service account token as `env.OP_SERVICE_ACCOUNT_TOKEN`. Written by `sync --apply`, and by `rotate --apply` except in a scheduled run. Mode `0600`, set whenever the token in it changes.
+  - **The Claude Code settings file** at `opServiceAccount.settingsLocalPath`, for an entry that names one, which holds the service account token as `env.OP_SERVICE_ACCOUNT_TOKEN`. Written by `sync --apply`, and by `rotate --apply` except in a scheduled run. Mode `0600`, set whenever the token in it changes.
   - **`~/.claude.json`**, where each `claudeCode` mapping puts its value in an MCP server's `env` or `headers`. Written by `sync --apply`. Mode `0600`, set whenever a value in it changes. Claude Code writes this file too and may replace it afterwards, so the mode is best effort; if it cannot be set, `sync` warns and carries on.
 
   Mode `0600` keeps other users of the machine out. It does not keep out a program that runs as you: anything you run can read these files. For the settings file that is the purpose, because Claude Code hands the token to the session and the commands it runs. What matters is how much each secret can reach; see [What to grant](#what-to-grant).

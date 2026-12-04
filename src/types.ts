@@ -120,9 +120,24 @@ export interface SecretRotationConfig {
     vault: string
     permissions: string
     expiresIn: string
-    settingsLocalPath: string
-    githubSecretName: string
-    githubRepo: string
+    /**
+     * The Claude Code settings file that receives the token. Without it, no
+     * settings file is written.
+     */
+    settingsLocalPath?: string
+    /**
+     * `githubRepo` (as `owner/repo`) and `githubSecretName` go together: the
+     * GitHub secret the entry brings with it. Without them it has none, and
+     * only the `github` targets are used. Read them with `getGitHubTargets`.
+     */
+    githubSecretName?: string
+    githubRepo?: string
+    /**
+     * A GitHub environment of `githubRepo`. When set, the token and its
+     * fingerprint are written to that environment only, as for a `github`
+     * target. It must already exist.
+     */
+    githubEnvironment?: string
   }
   pat?: {
     name: string

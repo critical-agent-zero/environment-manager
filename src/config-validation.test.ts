@@ -714,14 +714,117 @@ describe('validateRotationConfig: opServiceAccount', () => {
     githubSecretName: 'OP_SERVICE_ACCOUNT_TOKEN',
   }
 
+  /** What every block needs: the account that `rotate` creates. */
+  const account = { accountName: 'my-app-automation', vault: 'My Vault', permissions: 'read_items', expiresIn: '90d' }
+  const pair = { githubRepo: 'my-org/my-app', githubSecretName: 'OP_SERVICE_ACCOUNT_TOKEN' }
+
   it('accepts the complete block', () => {
     expect(checkServiceAccount(complete)).toEqual([])
   })
 
-  it('checks only the keys that are there', () => {
-    expect(checkServiceAccount({})).toEqual([])
-    expect(checkServiceAccount({ accountName: 'my-app-automation' })).toEqual([])
+  it('is not required: an entry without the block is checked as any other secret', () => {
     expect(checkSecret({ name: 'op-token', type: 'op-service-account', opServiceAccount: undefined })).toEqual([])
+  })
+
+  it('needs accountName, vault, permissions and expiresIn', () => {
+    expect(checkServiceAccount({})).toEqual([
+      'secret "op-token": opServiceAccount.accountName is required',
+      'secret "op-token": opServiceAccount.vault is required',
+      'secret "op-token": opServiceAccount.permissions is required',
+      'secret "op-token": opServiceAccount.expiresIn is required',
+    ])
+    expect(checkServiceAccount({ ...pair, settingsLocalPath: '.claude/settings.local.json', accountName: 'my-app-automation' })).toEqual([
+      'secret "op-token": opServiceAccount.vault is required',
+      'secret "op-token": opServiceAccount.permissions is required',
+      'secret "op-token": opServiceAccount.expiresIn is required',
+    ])
+  })
+
+  it.each(['vault', 'permissions', 'expiresIn'])('refuses a %s that is empty or not text', (key) => {
+    const message = `secret "op-token": opServiceAccount.${key} must be a non-empty string`
+    expect(checkServiceAccount({ ...complete, [key]: '' })).toEqual([message])
+    expect(checkServiceAccount({ ...complete, [key]: 90 })).toEqual([message])
+    expect(checkServiceAccount({ ...complete, [key]: null })).toEqual([message])
+  })
+
+  it('needs the four keys on an entry of another type too, where the block is not used', () => {
+    expect(checkSecret({ opServiceAccount: { settingsLocalPath: '.claude/settings.local.json' } })).toEqual([
+      'secret "session-secret": opServiceAccount.accountName is required',
+      'secret "session-secret": opServiceAccount.vault is required',
+      'secret "session-secret": opServiceAccount.permissions is required',
+      'secret "session-secret": opServiceAccount.expiresIn is required',
+    ])
+  })
+
+  describe('where the token goes', () => {
+    it('may leave out settingsLocalPath, the GitHub pair, or both', () => {
+      expect(checkServiceAccount({ ...account, ...pair })).toEqual([])
+      expect(checkServiceAccount({ ...account, settingsLocalPath: '.claude/settings.local.json' })).toEqual([])
+      expect(checkServiceAccount(account)).toEqual([])
+    })
+
+    it('accepts a githubEnvironment beside the pair, with spaces and other punctuation', () => {
+      expect(checkServiceAccount({ ...account, ...pair, githubEnvironment: 'production-deploy' })).toEqual([])
+      expect(checkServiceAccount({ ...complete, githubEnvironment: 'Production deploy (eu)' })).toEqual([])
+    })
+
+    it('refuses githubRepo without githubSecretName, and githubSecretName without githubRepo', () => {
+      expect(checkServiceAccount({ ...account, githubRepo: 'my-org/my-app' })).toEqual([
+        'secret "op-token": opServiceAccount has githubRepo but no githubSecretName; give both, or neither for no GitHub secret of its own',
+      ])
+      expect(checkServiceAccount({ ...account, githubSecretName: 'OP_SERVICE_ACCOUNT_TOKEN' })).toEqual([
+        'secret "op-token": opServiceAccount has githubSecretName but no githubRepo; give both, or neither for no GitHub secret of its own',
+      ])
+    })
+
+    it('refuses a githubEnvironment without the pair: there is no repository for it to be an environment of', () => {
+      expect(checkServiceAccount({ ...account, githubEnvironment: 'production-deploy' })).toEqual([
+        'secret "op-token": opServiceAccount.githubEnvironment needs githubRepo and githubSecretName, the secret it puts in that environment',
+      ])
+    })
+
+    it('reports half a pair once when a githubEnvironment is there too', () => {
+      expect(checkServiceAccount({ ...account, githubRepo: 'my-org/my-app', githubEnvironment: 'production-deploy' })).toEqual([
+        'secret "op-token": opServiceAccount has githubRepo but no githubSecretName; give both, or neither for no GitHub secret of its own',
+      ])
+    })
+
+    it.each(['', '   ', 7, null, ['production-deploy']])('refuses the empty githubEnvironment %j', (githubEnvironment) => {
+      expect(checkServiceAccount({ ...complete, githubEnvironment })).toEqual([
+        'secret "op-token": opServiceAccount has an empty githubEnvironment',
+      ])
+    })
+
+    it.each(['.', '..', 'production\ndeploy', 'production\u0000'])('refuses the githubEnvironment %j', (githubEnvironment) => {
+      expect(checkServiceAccount({ ...complete, githubEnvironment })).toEqual([
+        `secret "op-token": opServiceAccount.githubEnvironment ${JSON.stringify(githubEnvironment)} ${SEGMENT_RULE}`,
+      ])
+    })
+
+    it('refuses `environment`, which would be ignored and leave the token a repository secret', () => {
+      const message = 'secret "op-token": opServiceAccount has `environment`; a GitHub environment is named with `githubEnvironment` (the secret\'s own `environments` list is something else)'
+      expect(checkServiceAccount({ ...complete, environment: 'production-deploy' })).toEqual([message])
+      expect(checkServiceAccount({ ...complete, environment: 'production-deploy', githubEnvironment: 'production-deploy' })).toEqual([message])
+      expect(checkServiceAccount({ ...account, environment: null })).toEqual([message])
+    })
+
+    it.each(['my-app', 'my-org/my-app/extra', 'my-org//my-app', 'my-org/my-app/'])('refuses the githubRepo %j, which is not owner/repo', (githubRepo) => {
+      expect(checkServiceAccount({ ...complete, githubRepo })).toEqual([
+        `secret "op-token": opServiceAccount.githubRepo ${JSON.stringify(githubRepo)} must be one owner and one repository, as \`owner/repo\``,
+      ])
+    })
+
+    it('reports every problem of the block', () => {
+      expect(checkServiceAccount({ accountName: '--raw', vault: 'My Vault', githubRepo: 'my-app', environment: 'production-deploy', settingsLocalPath: '' })).toEqual([
+        `secret "op-token": opServiceAccount.accountName "--raw" ${OP_ARGUMENT_RULE}`,
+        'secret "op-token": opServiceAccount.permissions is required',
+        'secret "op-token": opServiceAccount.expiresIn is required',
+        'secret "op-token": opServiceAccount.settingsLocalPath must be a non-empty string',
+        'secret "op-token": opServiceAccount.githubRepo "my-app" must be one owner and one repository, as `owner/repo`',
+        'secret "op-token": opServiceAccount has githubRepo but no githubSecretName; give both, or neither for no GitHub secret of its own',
+        'secret "op-token": opServiceAccount has `environment`; a GitHub environment is named with `githubEnvironment` (the secret\'s own `environments` list is something else)',
+      ])
+    })
   })
 
   it('must be a mapping', () => {
@@ -737,7 +840,7 @@ describe('validateRotationConfig: opServiceAccount', () => {
     ])
   })
 
-  it.each(['my-org/..', '../my-app', './my-app', 'my-org/my app', 'my-org//my-app', 'my-org/my-app?x', '/my-app'])('refuses the githubRepo %j', (githubRepo) => {
+  it.each(['my-org/..', '../my-app', './my-app', 'my-org/my app', 'my-org/my-app?x', '/my-app'])('refuses the githubRepo %j', (githubRepo) => {
     expect(checkServiceAccount({ ...complete, githubRepo })).toEqual([
       `secret "op-token": opServiceAccount.githubRepo ${JSON.stringify(githubRepo)}: the owner and the repository ${REPO_NAME_RULE}`,
     ])
@@ -784,6 +887,10 @@ describe('validateRotationConfig: opServiceAccount', () => {
         'secret "op-token": opServiceAccount.settingsLocalPath must be a non-empty string',
       ])
       expect(checkServiceAccount({ ...complete, settingsLocalPath: 7 })).toEqual([
+        'secret "op-token": opServiceAccount.settingsLocalPath must be a non-empty string',
+      ])
+      // `settingsLocalPath:` with nothing after it: a key that is there must name a file.
+      expect(checkServiceAccount({ ...complete, settingsLocalPath: null })).toEqual([
         'secret "op-token": opServiceAccount.settingsLocalPath must be a non-empty string',
       ])
     })

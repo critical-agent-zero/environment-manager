@@ -8,6 +8,12 @@ export interface GitHubTarget {
   githubEnvironment?: string
 }
 
+/**
+ * Every place in GitHub a secret is written to: its `github` targets, then,
+ * for an op-service-account entry, the target its `opServiceAccount` block
+ * names with `githubRepo` and `githubSecretName`. That one is left out when
+ * the block names neither, and carries the block's `githubEnvironment`.
+ */
 export function getGitHubTargets(secret: SecretRotationConfig): GitHubTarget[] {
   const targets: GitHubTarget[] = []
 
@@ -22,9 +28,18 @@ export function getGitHubTargets(secret: SecretRotationConfig): GitHubTarget[] {
     }
   }
 
-  if (secret.type === 'op-service-account' && secret.opServiceAccount) {
-    const [owner, repo] = secret.opServiceAccount.githubRepo.split('/')
-    targets.push({ owner, repo, secretName: secret.opServiceAccount.githubSecretName })
+  // Validation refuses half a pair; a caller that skipped it gets no target here.
+  const account = secret.type === 'op-service-account' ? secret.opServiceAccount : undefined
+  if (account?.githubRepo && account.githubSecretName) {
+    const [owner, repo] = account.githubRepo.split('/')
+    targets.push({
+      owner,
+      repo,
+      secretName: account.githubSecretName,
+      // Kept whatever it is: an environment that cannot be one is refused by
+      // the adapter, and never becomes a repository secret.
+      ...(account.githubEnvironment !== undefined ? { githubEnvironment: account.githubEnvironment } : {}),
+    })
   }
 
   return targets

@@ -52,9 +52,11 @@ const printedText: Rule = (value) => (/[\u0000-\u001f\u007f-\u009f]/.test(value)
 /** A value that starts a positional argument of an `op` command. */
 const opArgument: Rule = (value) => (value.startsWith('-') ? 'cannot start with "-", which `op` would read as an option' : undefined)
 
-/** `owner/repo`: each half is a `repoName`. That there are exactly two halves is not checked here. */
-const repoHalves: Rule = (value) => {
-  const problem = value.split('/').map(repoName).find((p) => p !== undefined)
+/** `owner/repo`: exactly two halves, each a `repoName`. */
+const ownerAndRepo: Rule = (value) => {
+  const halves = value.split('/')
+  if (halves.length !== 2) return 'must be one owner and one repository, as `owner/repo`'
+  const problem = halves.map(repoName).find((p) => p !== undefined)
   return problem === undefined ? undefined : `: the owner and the repository ${problem}`
 }
 
@@ -280,16 +282,51 @@ function validateClaudeCode(claudeCode: unknown, secret: string): string[] {
 }
 
 /**
- * The format of the `opServiceAccount` values that are there. Which keys an
- * op-service-account entry needs is not decided here.
+ * The whole `opServiceAccount` block of a secret.
+ *
+ * - The account that `rotate` creates is always described: `accountName`,
+ *   `vault`, `permissions` and `expiresIn`. A block without one of them would
+ *   pass `sync` and `verify` and fail in `rotate`.
+ * - Where the token goes is optional: `settingsLocalPath` for a settings
+ *   file, and `githubRepo` with `githubSecretName` for a GitHub secret. A key
+ *   that is there must have a value, and half the pair is refused: it names
+ *   no secret.
+ * - `githubEnvironment` puts that GitHub secret in an environment, so it
+ *   needs the pair. A plain `environment` key would be ignored and the token
+ *   written as a repository secret, readable from any branch, so it is
+ *   refused, as on a `github` target.
  */
 function validateOpServiceAccount(account: unknown, secret: string): string[] {
   if (!isMapping(account)) return [`${secret}: opServiceAccount must be a mapping`]
   const errors: string[] = []
-  checkText(errors, secret, 'opServiceAccount.accountName', account.accountName, { rule: opArgument })
+  checkText(errors, secret, 'opServiceAccount.accountName', account.accountName, { required: true, rule: opArgument })
+  checkText(errors, secret, 'opServiceAccount.vault', account.vault, { required: true })
+  checkText(errors, secret, 'opServiceAccount.permissions', account.permissions, { required: true })
+  checkText(errors, secret, 'opServiceAccount.expiresIn', account.expiresIn, { required: true })
   checkText(errors, secret, 'opServiceAccount.settingsLocalPath', account.settingsLocalPath, { rule: repositoryFile })
-  checkText(errors, secret, 'opServiceAccount.githubRepo', account.githubRepo, { rule: repoHalves })
+  checkText(errors, secret, 'opServiceAccount.githubRepo', account.githubRepo, { rule: ownerAndRepo })
   checkText(errors, secret, 'opServiceAccount.githubSecretName', account.githubSecretName, { rule: secretName })
+
+  const hasRepo = account.githubRepo !== undefined
+  const hasSecretName = account.githubSecretName !== undefined
+  if (hasRepo !== hasSecretName) {
+    const [given, missing] = hasRepo ? ['githubRepo', 'githubSecretName'] : ['githubSecretName', 'githubRepo']
+    errors.push(`${secret}: opServiceAccount has ${given} but no ${missing}; give both, or neither for no GitHub secret of its own`)
+  }
+
+  if ('environment' in account) {
+    errors.push(`${secret}: opServiceAccount has \`environment\`; a GitHub environment is named with \`githubEnvironment\` (the secret's own \`environments\` list is something else)`)
+  }
+  const environment = account.githubEnvironment
+  if (environment === undefined) return errors
+  if (typeof environment !== 'string' || environment.trim() === '') {
+    errors.push(`${secret}: opServiceAccount has an empty githubEnvironment`)
+  } else {
+    checkText(errors, secret, 'opServiceAccount.githubEnvironment', environment, { rule: pathSegmentName })
+    if (!hasRepo && !hasSecretName) {
+      errors.push(`${secret}: opServiceAccount.githubEnvironment needs githubRepo and githubSecretName, the secret it puts in that environment`)
+    }
+  }
   return errors
 }
 

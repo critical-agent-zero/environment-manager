@@ -108,6 +108,48 @@ export async function rotateSecret(
         return [{ name: secret.name, env, status: 'error', error: 'op-service-account requires opServiceAccount config' }]
       }
 
+      // `op` shows the token once, when the account is created. Every
+      // destination but the settings file is filled from 1Password, so an
+      // entry with neither would create an account and keep its token nowhere.
+      if (!secret.onePassword && !cfg.settingsLocalPath) {
+        return [{
+          name: secret.name,
+          env,
+          status: 'error',
+          error: 'op-service-account has nowhere to keep the new token: give the entry `onePassword`, or `opServiceAccount.settingsLocalPath`',
+        }]
+      }
+
+      // With a settings file and no `onePassword`, that file is the token's
+      // only copy. A scheduled run does not write it, and a file that cannot
+      // be read as JSON cannot be written either: create no account then.
+      if (!secret.onePassword && cfg.settingsLocalPath) {
+        // biome-ignore lint/nursery/noProcessEnv: the scheduled job sets it
+        if (process.env.EM_SCHEDULED) {
+          return [{
+            name: secret.name,
+            env,
+            status: 'error',
+            error: `op-service-account has nowhere to keep the new token in a scheduled run, which does not write ${cfg.settingsLocalPath}: `
+              + `give the entry \`onePassword\`, or rotate it in the repository with \`environment-manager rotate ${env} --apply --secret ${secret.name}\``,
+          }]
+        }
+        try {
+          const { readSettings } = await import('./settings-local.js')
+          readSettings(cfg.settingsLocalPath)
+        } catch (err) {
+          // What a JSON parser says quotes the file, and the file may hold the token in use.
+          const reason = (err as Error).name === 'SyntaxError' ? 'it is not valid JSON' : (err as Error).message
+          return [{
+            name: secret.name,
+            env,
+            status: 'error',
+            error: `${cfg.settingsLocalPath} cannot be read (${reason}), and it is the only place this entry keeps the new token: `
+              + 'fix the file, or give the entry `onePassword`',
+          }]
+        }
+      }
+
       // This type requires full user auth — fail if running as service account
       // biome-ignore lint/nursery/noProcessEnv: must check env directly
       if (process.env.OP_SERVICE_ACCOUNT_TOKEN) {
@@ -145,16 +187,23 @@ export async function rotateSecret(
         await adapters.secrets.write(secret.onePassword.itemId, resolveOpField(secret.onePassword.field, env), value)
       }
 
+      // The settings file is optional: an entry without one keeps its token
+      // in 1Password, and in GitHub when it has a target there.
+      const settingsPath = cfg.settingsLocalPath
+      if (!settingsPath) {
+        return [{ name: secret.name, env, status: 'ok' }]
+      }
+
       // biome-ignore lint/nursery/noProcessEnv: the scheduled job sets it
       if (process.env.EM_SCHEDULED) {
-        console.log(`[rotate] Scheduled run: left ${cfg.settingsLocalPath} alone; run \`environment-manager sync ${env} --apply\` in the repository to update it`)
+        console.log(`[rotate] Scheduled run: left ${settingsPath} alone; run \`environment-manager sync ${env} --apply\` in the repository to update it`)
       } else {
         try {
           const { writeSettingsToken } = await import('./settings-local.js')
-          writeSettingsToken(cfg.settingsLocalPath, value)
-          console.log(`[rotate] Updated ${cfg.settingsLocalPath}`)
+          writeSettingsToken(settingsPath, value)
+          console.log(`[rotate] Updated ${settingsPath}`)
         } catch (err) {
-          console.warn(`[rotate] Could not update ${cfg.settingsLocalPath} (${(err as Error).message}); the token is in 1Password, run \`environment-manager sync ${env} --apply\` to retry`)
+          console.warn(`[rotate] Could not update ${settingsPath} (${(err as Error).message}); the token is in 1Password, run \`environment-manager sync ${env} --apply\` to retry`)
         }
       }
       return [{ name: secret.name, env, status: 'ok' }]

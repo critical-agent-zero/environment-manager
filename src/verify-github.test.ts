@@ -203,6 +203,55 @@ describe('verifyGitHubSecrets', () => {
     }])
   })
 
+  describe('an op-service-account entry that chooses where its token goes', () => {
+    const account = { accountName: 'my-app-automation', vault: 'My Vault', permissions: 'read_items', expiresIn: '90d' }
+    const entry = (opServiceAccount: Partial<NonNullable<SecretRotationConfig['opServiceAccount']>>): SecretRotationConfig[] => [{
+      name: 'op-token',
+      type: 'op-service-account',
+      opServiceAccount: { ...account, ...opServiceAccount },
+      onePassword: { itemId: 'Service account', field: 'credential' },
+      environments: ['production'],
+    }]
+
+    it('with githubEnvironment, reads the fingerprint from that environment only', async () => {
+      const { execFile } = await import('node:child_process')
+      vi.mocked(execFile).mockImplementation(
+        ((..._args: unknown[]) => Promise.resolve({ stdout: 'ops_token\n', stderr: '' })) as never,
+      )
+      const { verifyGitHubSecrets } = await import('./verify-github.js')
+      const fp = computeFingerprint('ops_token')
+      const ciSecrets = mockCiSecrets({ OP_SERVICE_ACCOUNT_TOKEN: fp })
+
+      const results = await verifyGitHubSecrets(
+        entry({ githubRepo: 'my-org/my-app', githubSecretName: 'OP_SERVICE_ACCOUNT_TOKEN', githubEnvironment: 'production-deploy' }),
+        'production', ciSecrets,
+      )
+
+      expect(vi.mocked(ciSecrets.getFingerprint).mock.calls).toEqual([['my-org', 'my-app', 'OP_SERVICE_ACCOUNT_TOKEN', 'production-deploy']])
+      expect(results).toEqual([{
+        secretName: 'OP_SERVICE_ACCOUNT_TOKEN',
+        repo: 'my-org/my-app',
+        githubEnvironment: 'production-deploy',
+        status: 'ok',
+        opFingerprint: fp,
+        githubFingerprint: fp,
+      }])
+    })
+
+    it('without githubRepo and githubSecretName, has nothing to verify and reads nothing', async () => {
+      const { execFile } = await import('node:child_process')
+      vi.mocked(execFile).mockClear()
+      const { verifyGitHubSecrets } = await import('./verify-github.js')
+      const ciSecrets = mockCiSecrets({})
+
+      const results = await verifyGitHubSecrets(entry({ settingsLocalPath: '.claude/settings.local.json' }), 'production', ciSecrets)
+
+      expect(results).toEqual([])
+      expect(vi.mocked(execFile)).not.toHaveBeenCalled()
+      expect(ciSecrets.getFingerprint).not.toHaveBeenCalled()
+    })
+  })
+
   describe('GitHub environment targets (githubEnvironment)', () => {
     const secrets: SecretRotationConfig[] = [{
       name: 'storage-write-key',

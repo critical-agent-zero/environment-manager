@@ -227,12 +227,13 @@ program
       printClaudeCodeReconcile(ccResults)
 
       // A scheduled rotation cannot reach the repository; refresh local settings tokens here.
+      // An entry that names no settings file has none: its token is not even read for one.
       for (const secret of rotationConfig.secrets) {
-        const cfg = secret.opServiceAccount
-        if (secret.type !== 'op-service-account' || !cfg || !secret.onePassword || !secret.environments.includes(env)) continue
+        const settingsPath = secret.type === 'op-service-account' ? secret.opServiceAccount?.settingsLocalPath : undefined
+        if (!settingsPath || !secret.onePassword || !secret.environments.includes(env)) continue
         const token = await readOpField(secret.onePassword.itemId, resolveOpField(secret.onePassword.field, env))
-        const changed = writeSettingsToken(cfg.settingsLocalPath, token)
-        console.log(`  ${changed ? '~' : '='} ${cfg.settingsLocalPath}: OP_SERVICE_ACCOUNT_TOKEN ${changed ? 'updated' : 'up to date'}`)
+        const changed = writeSettingsToken(settingsPath, token)
+        console.log(`  ${changed ? '~' : '='} ${settingsPath}: OP_SERVICE_ACCOUNT_TOKEN ${changed ? 'updated' : 'up to date'}`)
       }
     }
 
@@ -380,7 +381,9 @@ async function runRotate(root: string, env: string, opts: {
 
   const rotated = allResults.filter((r) => r.status === 'ok').map((r) => r.name)
   if (opts.notify && opts.apply && rotated.length) {
-    const needsSync = process.env.EM_SCHEDULED && secrets.some((x) => x.type === 'op-service-account' && rotated.includes(x.name))
+    // A scheduled run leaves a settings file in the repository alone: only an entry that names one needs the sync.
+    const needsSync = process.env.EM_SCHEDULED
+      && secrets.some((x) => x.type === 'op-service-account' && x.opServiceAccount?.settingsLocalPath && rotated.includes(x.name))
     await notify('environment-manager', `Rotated in ${env}: ${rotated.join(', ')}${needsSync ? `. Run \`environment-manager sync ${env} --apply\` in the repository.` : ''}`)
   }
 }

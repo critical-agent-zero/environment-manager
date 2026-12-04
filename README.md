@@ -251,6 +251,8 @@ Run `npx environment-manager <command> --help` for every option.
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org): `feat: ...`, `fix: ...`, `docs: ...`, and so on, with `!` or a `BREAKING CHANGE:` footer for breaking changes. `npm install` sets up a hook that checks each message, and CI rejects pull requests whose commits do not follow the format. [CHANGELOG.md](CHANGELOG.md) is generated from these messages, so write them for the people reading it.
 
+The repository has GitHub's push protection on, so a push that contains a secret GitHub recognises is blocked: use placeholders in tests and examples, as the existing ones do.
+
 ## Releasing
 
 1. On a branch, set the version and regenerate the changelog:

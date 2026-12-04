@@ -199,6 +199,13 @@ export interface RotationConfig {
    * environment wins.
    */
   toolEnv?: Record<string, string>
+  /**
+   * An op:// reference to the key of the GitHub fingerprints. With it, a
+   * fingerprint is `fp2:` and an HMAC-SHA-256 of the target and the value;
+   * without it, `fp:` and a truncated SHA-256 of the value. Read it with
+   * `fingerprintKeyReader`.
+   */
+  fingerprintKey?: string
   databases: DatabaseRotationConfig[]
   secrets: SecretRotationConfig[]
 }
@@ -210,7 +217,12 @@ export interface GitHubSecretVerification {
   repo: string
   /** The GitHub environment the secret belongs to, when it is not the repository's own. */
   githubEnvironment?: string
-  status: 'ok' | 'mismatch' | 'unverified' | 'error'
+  /**
+   * `old-format`: rotation.yaml has `fingerprintKey` and the stored
+   * fingerprint was made without a key, so it says nothing either way about
+   * the value.
+   */
+  status: 'ok' | 'mismatch' | 'unverified' | 'old-format' | 'error'
   opFingerprint?: string
   githubFingerprint?: string | null
   error?: string

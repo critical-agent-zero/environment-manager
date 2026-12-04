@@ -79,6 +79,18 @@ secrets:
     expect(result.secrets).toEqual([])
   })
 
+  it('passes fingerprintKey through as it is written, and leaves it out when the file has none', () => {
+    mockedReadFile.mockReturnValue('fingerprintKey: "op://My Vault/environment-manager/fingerprint_key"\n')
+    expect(loadRotationConfig('/root').fingerprintKey).toBe('op://My Vault/environment-manager/fingerprint_key')
+
+    // A key with nothing after it is kept, for validation to refuse: it is not the same as no key.
+    mockedReadFile.mockReturnValue('fingerprintKey:\nsecrets: []\n')
+    expect(loadRotationConfig('/root').fingerprintKey).toBeNull()
+
+    mockedReadFile.mockReturnValue('secrets: []\n')
+    expect(loadRotationConfig('/root').fingerprintKey).toBeUndefined()
+  })
+
   it('loads an empty file as an empty config', () => {
     mockedReadFile.mockReturnValue('# nothing yet\n')
     expect(loadRotationConfig('/root')).toEqual({ vault: undefined, toolEnv: undefined, databases: [], secrets: [] })
@@ -90,7 +102,7 @@ secrets:
   ])('refuses a file that is %s, not a mapping', (_what, yaml) => {
     mockedReadFile.mockReturnValue(yaml)
     expect(() => loadRotationConfig('/root')).toThrow(
-      '.environment-manager/rotation.yaml must be a mapping with the keys vault, toolEnv, databases and secrets',
+      '.environment-manager/rotation.yaml must be a mapping with the keys vault, toolEnv, fingerprintKey, databases and secrets',
     )
   })
 })

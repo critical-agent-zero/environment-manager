@@ -291,7 +291,7 @@ const validDatabase = (overrides: Raw = {}, neon: Raw = {}): Raw => ({
   ...overrides,
 })
 
-const check = (config: { databases?: unknown; secrets?: unknown; toolEnv?: unknown }): string[] =>
+const check = (config: { databases?: unknown; secrets?: unknown; toolEnv?: unknown; fingerprintKey?: unknown }): string[] =>
   validateRotationConfig({ databases: [], secrets: [], ...config } as never)
 
 const checkSecret = (overrides: Raw): string[] => check({ secrets: [validSecret(overrides)] })
@@ -306,6 +306,48 @@ const SECRET_NAME_RULE = 'may only contain letters, digits and "_", and cannot s
 const NEON_ID_RULE = 'may only contain letters, digits and "-"'
 const SEGMENT_RULE = 'cannot be "." or "..", or contain a control character'
 const OP_ARGUMENT_RULE = 'cannot start with "-", which `op` would read as an option'
+
+describe('validateRotationConfig: fingerprintKey', () => {
+  it('accepts an op:// reference, and a file without the key', () => {
+    expect(check({ fingerprintKey: 'op://My Vault/environment-manager/fingerprint_key' })).toEqual([])
+    expect(check({})).toEqual([])
+    expect(check({ fingerprintKey: undefined })).toEqual([])
+  })
+
+  it('refuses a literal value: the key itself does not belong in the file', () => {
+    const LITERAL = ['fingerprintKey must be an op:// reference, not a literal value']
+    expect(check({ fingerprintKey: '0123456789abcdef0123456789abcdef' })).toEqual(LITERAL)
+    expect(check({ fingerprintKey: 'https://example.test/key' })).toEqual(LITERAL)
+    expect(check({ fingerprintKey: ' op://My Vault/environment-manager/fingerprint_key' })).toEqual(LITERAL)
+  })
+
+  it('refuses a value that is not text, without throwing', () => {
+    const LITERAL = ['fingerprintKey must be an op:// reference, not a literal value']
+    expect(check({ fingerprintKey: 7 })).toEqual(LITERAL)
+    expect(check({ fingerprintKey: true })).toEqual(LITERAL)
+    expect(check({ fingerprintKey: ['op://My Vault/environment-manager/fingerprint_key'] })).toEqual(LITERAL)
+    expect(check({ fingerprintKey: { ref: 'op://My Vault/environment-manager/fingerprint_key' } })).toEqual(LITERAL)
+  })
+
+  it('refuses a key with no value, which is not the same as no key', () => {
+    expect(check({ fingerprintKey: null })).toEqual(['fingerprintKey has an empty value'])
+    expect(check({ fingerprintKey: '' })).toEqual(['fingerprintKey has an empty value'])
+  })
+
+  it('refuses a reference without a vault, an item and a field', () => {
+    expect(check({ fingerprintKey: 'op://My Vault/environment-manager' })).toEqual([
+      'fingerprintKey op:// URI should have at least 3 path segments (vault/item/field), got 2',
+    ])
+  })
+
+  it('is reported beside the other problems of the file', () => {
+    expect(check({ fingerprintKey: 'literal', toolEnv: { NEON_API_KEY: 'literal' }, secrets: 'x' })).toEqual([
+      'toolEnv "NEON_API_KEY" must be an op:// reference, not a literal value',
+      'fingerprintKey must be an op:// reference, not a literal value',
+      'secrets must be a list',
+    ])
+  })
+})
 
 describe('validateRotationConfig: shape', () => {
   it('accepts a complete secret and a complete database', () => {

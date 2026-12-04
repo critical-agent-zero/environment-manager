@@ -19,6 +19,8 @@ import { PostgresIdpDatabaseWriter } from './adapters/idp-postgres.js'
 import { GitHubCISecretStore } from './adapters/github.js'
 import { verifyGitHubSecrets } from './verify-github.js'
 import { formatGitHubReconcile, formatGitHubVerification } from './print-github.js'
+import { fingerprintKeyReader, type FingerprintKeyReader } from './fingerprint-key.js'
+import { checksGitHubTargets } from './github-targets.js'
 import { syncGitHub } from './sync-github.js'
 import { checkStaleness, loadRotationState, recordRotation, rotationKey } from './rotation-state.js'
 import {
@@ -36,7 +38,9 @@ import { resolveOpField } from './op-field.js'
 import {
   driftLines, installSchedule, packageVersion, readApprovedSnapshot, scheduleStatus, SnapshotNotApprovedError, uninstallSchedule,
 } from './schedule.js'
-import type { Adapters, RotationConfig, RotationOutcome, RotationStalenessWarning, GitHubSecretVerification } from './types.js'
+import type {
+  Adapters, RotationConfig, RotationOutcome, RotationStalenessWarning, GitHubSecretVerification, SecretRotationConfig,
+} from './types.js'
 
 /** One line for the user; EM_DEBUG=1 adds the stack. */
 function describeError(err: unknown): string {
@@ -118,6 +122,27 @@ function buildAdapters(credentials: ToolCredentials, opts: { needsDb?: boolean; 
     adapters.ciSecrets = new GitHubCISecretStore(githubToken)
   }
   return adapters
+}
+
+/**
+ * The reader of this run's `fingerprintKey`, for the functions that compare
+ * and write fingerprints, or undefined when rotation.yaml has no key.
+ *
+ * `secrets` are those whose GitHub targets the command goes on to check. With
+ * such a target, and a token to reach it with, the key is read here, so that
+ * a key that cannot be read stops the command before it has written
+ * anything. Otherwise nothing is read: a command that checks no GitHub target
+ * never asks 1Password for the key.
+ */
+async function loadFingerprintKey(
+  config: RotationConfig,
+  secrets: SecretRotationConfig[],
+  env: string,
+  adapters: Adapters,
+): Promise<FingerprintKeyReader | undefined> {
+  const fingerprintKey = fingerprintKeyReader(config, adapters.secrets)
+  if (fingerprintKey && adapters.ciSecrets && checksGitHubTargets(secrets, env)) await fingerprintKey()
+  return fingerprintKey
 }
 
 function printGitHubVerification(results: GitHubSecretVerification[]): void {
@@ -294,6 +319,12 @@ also replaces a plaintext the database still holds, in client_secret or
 previous_client_secret, with its digest, in place; a preview reports it as
 NOT HASHED.
 
+With \`fingerprintKey\` in rotation.yaml, the fingerprint beside each GitHub
+secret is keyed and starts with fp2:. A fingerprint from before the key starts
+with fp: and a preview reports it as OLD FORMAT; --apply rewrites the secret
+and its fingerprint. A key that cannot be read stops the command before it
+writes anything: no fingerprint is made without it.
+
 After the overdue warnings it lists the 1Password service accounts that a
 rotation replaced and that are still valid; see \`mark-revoked --help\`.`)
   .action(async (env: string, opts: { apply: boolean }) => {
@@ -301,6 +332,8 @@ rotation replaced and that are still valid; see \`mark-revoked --help\`.`)
     const rotationConfig = loadValidRotationConfig(root)
     const credentials = await bootstrapEnv(rotationConfig, env)
     const adapters = buildAdapters(credentials, { needsDb: usesNeon(rotationConfig), needsGithub: true })
+    // Before the OIDC databases: an unreadable `fingerprintKey` ends the sync with nothing written.
+    const fingerprintKey = await loadFingerprintKey(rotationConfig, rotationConfig.secrets, env, adapters)
 
     // OIDC client secrets: the database accepts both old and new secrets
     // before anything starts presenting the new one.
@@ -310,7 +343,7 @@ rotation replaced and that are still valid; see \`mark-revoked --help\`.`)
     // A GitHub target that failed fails the sync (exit 1, after the rest
     // has run), in preview and --apply alike.
     const githubFailed = adapters.ciSecrets
-      ? await syncGitHub(rotationConfig.secrets, env, adapters.ciSecrets, opts.apply)
+      ? await syncGitHub(rotationConfig.secrets, env, adapters.ciSecrets, opts.apply, console.log, { fingerprintKey })
       : false
 
     // Reconcile Claude Code MCP server env vars / headers
@@ -361,7 +394,12 @@ my-app-automation-20261204T143544Z, and records its name, creation time and
 expiry. The account it replaces stays valid until it expires: the output names
 it, and so does the notification. Revoke it on 1Password.com, then run
 \`mark-revoked\`. Accounts that were replaced and are still valid are listed after
-the overdue warnings.`)
+the overdue warnings.
+
+With \`fingerprintKey\` in rotation.yaml, --apply writes a keyed fingerprint
+(fp2:) beside each GitHub secret it pushes. The key is read before anything is
+rotated, and only when what is rotated has a GitHub target; a key that cannot
+be read rotates nothing.`)
   .action(async (env: string, opts: {
     apply: boolean
     yes: boolean
@@ -487,6 +525,18 @@ async function runRotate(root: string, env: string, opts: {
   const credentials = await bootstrapEnv(rotationConfig, env)
   const adapters = buildAdapters(credentials, { needsDb: usesNeon(rotationConfig), needsGithub: true })
 
+  // The push at the end fingerprints what was rotated. Read `fingerprintKey`
+  // now, when that push will have a GitHub target to check, so that a key
+  // that cannot be read rotates nothing; a preview and --skip-sync push nothing.
+  // The push goes by name, as below: it takes every secret named like
+  // something this run rotated, which a database can be too.
+  const rotatable = new Set([
+    ...dbs.filter((db) => neonBranchId(db, env) !== undefined),
+    ...secrets.filter((s) => rotatesSecret(s, env)),
+  ].map((item) => item.name))
+  const pushed = opts.apply && !opts.skipSync ? rotationConfig.secrets.filter((s) => rotatable.has(s.name)) : []
+  const fingerprintKey = await loadFingerprintKey(rotationConfig, pushed, env, adapters)
+
   const dryRun = !opts.apply
   const allResults: RotationOutcome[] = []
   for (const db of dbs) {
@@ -608,8 +658,9 @@ async function runRotate(root: string, env: string, opts: {
 
     if (adapters.ciSecrets) {
       // Only what this run rotated: a config change cannot widen a scheduled run's reach.
-      const rotated = new Set(allResults.filter((r) => r.status === 'ok').map((r) => r.name))
-      const ghResults = await reconcileGitHubSecrets(rotationConfig.secrets.filter((s) => rotated.has(s.name)), env, adapters.ciSecrets)
+      const ghResults = await reconcileGitHubSecrets(
+        rotationConfig.secrets.filter((s) => rotated.has(s.name)), env, adapters.ciSecrets, undefined, { fingerprintKey },
+      )
       printGitHubReconcile(ghResults)
     }
 
@@ -823,6 +874,17 @@ program
   .command('verify')
   .argument('<env>', ENV_ARGUMENT)
   .description('Verify GitHub Actions secrets match 1Password values via fingerprint comparison')
+  .addHelpText('after', `
+GitHub does not give a secret back, so each one has a fingerprint of its value
+in a variable named <SECRET>__FINGERPRINT, which \`sync --apply\` and
+\`rotate --apply\` write. This compares it with the fingerprint of the value
+1Password has, and exits 1 unless every target is OK.
+
+With \`fingerprintKey\` in rotation.yaml the fingerprint is keyed and starts
+with fp2:, and the key is read from 1Password. A fingerprint from before the
+key starts with fp: and is reported as OLD FORMAT, not as a mismatch: run
+\`sync <env> --apply\` to rewrite the secret and its fingerprint. A key that
+cannot be read is an error: no fingerprint is made without it.`)
   .action(async (env: string) => {
     const root = getRepoRoot()
     const rotationConfig = loadValidRotationConfig(root)
@@ -834,7 +896,8 @@ program
       process.exit(1)
     }
 
-    const results = await verifyGitHubSecrets(rotationConfig.secrets, env, adapters.ciSecrets)
+    const fingerprintKey = await loadFingerprintKey(rotationConfig, rotationConfig.secrets, env, adapters)
+    const results = await verifyGitHubSecrets(rotationConfig.secrets, env, adapters.ciSecrets, { fingerprintKey })
     printGitHubVerification(results)
 
     if (results.length === 0) {

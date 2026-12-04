@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { computeFingerprint } from './fingerprint.js'
+import { computeFingerprint, computeKeyedFingerprint } from './fingerprint.js'
 import type { CISecretStore, SecretRotationConfig, GitHubSecretVerification } from './types.js'
 
 function mockCiSecrets(fingerprints: Record<string, string | null> = {}): CISecretStore {
@@ -294,5 +294,149 @@ describe('verifyGitHubSecrets', () => {
         { secretName: 'STORAGE_KEY', repo: 'my-org/my-app', status: 'mismatch', opFingerprint: fp, githubFingerprint: 'fp:stale' },
       ])
     })
+  })
+})
+
+describe('verifyGitHubSecrets with fingerprintKey', () => {
+  const KEY = 'a-long-random-fingerprint-key'
+  const REPOSITORY = { owner: 'my-org', repo: 'my-app', secretName: 'STORAGE_KEY' }
+  const ENVIRONMENT = { ...REPOSITORY, githubEnvironment: 'production-deploy' }
+
+  const secret = (github: SecretRotationConfig['github'], overrides: Partial<SecretRotationConfig> = {}): SecretRotationConfig => ({
+    name: 'storage-write-key',
+    type: 'external',
+    onePassword: { itemId: 'Storage write key', field: 'secret_access_key' },
+    github,
+    environments: ['production'],
+    ...overrides,
+  })
+
+  /** A store that answers by target: `repository` for the repository's own variable, `environment` for the environment's. */
+  const store = (repository: string | null, environment: string | null = null): CISecretStore => ({
+    upsertSecret: vi.fn(),
+    upsertFingerprint: vi.fn(),
+    getFingerprint: vi.fn(async (_o: string, _r: string, _n: string, githubEnvironment?: string) =>
+      (githubEnvironment === undefined ? repository : environment)),
+  })
+
+  /** What 1Password holds, for the `op` the module starts. */
+  async function opHolds(value: string) {
+    const { execFile } = await import('node:child_process')
+    vi.mocked(execFile).mockReset()
+    vi.mocked(execFile).mockImplementation(((..._args: unknown[]) => Promise.resolve({ stdout: `${value}\n`, stderr: '' })) as never)
+    return vi.mocked(execFile)
+  }
+
+  const keyReader = (key = KEY) => vi.fn(async () => key)
+
+  it('reports OK for each target that holds the keyed fingerprint of its own target', async () => {
+    await opHolds('v1')
+    const { verifyGitHubSecrets } = await import('./verify-github.js')
+    const repositoryFp = computeKeyedFingerprint(KEY, REPOSITORY, 'v1')
+    const environmentFp = computeKeyedFingerprint(KEY, ENVIRONMENT, 'v1')
+
+    const results = await verifyGitHubSecrets(
+      [secret([REPOSITORY, ENVIRONMENT])], 'production', store(repositoryFp, environmentFp), { fingerprintKey: keyReader() },
+    )
+
+    expect(repositoryFp).not.toBe(environmentFp)
+    expect(results).toEqual([
+      { secretName: 'STORAGE_KEY', repo: 'my-org/my-app', status: 'ok', opFingerprint: repositoryFp, githubFingerprint: repositoryFp },
+      {
+        secretName: 'STORAGE_KEY', repo: 'my-org/my-app', githubEnvironment: 'production-deploy', status: 'ok',
+        opFingerprint: environmentFp, githubFingerprint: environmentFp,
+      },
+    ])
+  })
+
+  it('reports a fingerprint that belongs to another target as a mismatch', async () => {
+    await opHolds('v1')
+    const { verifyGitHubSecrets } = await import('./verify-github.js')
+    // The environment's variable holds the repository's fingerprint: same key, same value, wrong place.
+    const repositoryFp = computeKeyedFingerprint(KEY, REPOSITORY, 'v1')
+
+    const results = await verifyGitHubSecrets(
+      [secret([ENVIRONMENT])], 'production', store(null, repositoryFp), { fingerprintKey: keyReader() },
+    )
+
+    expect(results.map((r) => r.status)).toEqual(['mismatch'])
+  })
+
+  it('reports an fp: fingerprint as old-format, whether or not it is the fingerprint of the value', async () => {
+    await opHolds('v1')
+    const { verifyGitHubSecrets } = await import('./verify-github.js')
+    const keyed = computeKeyedFingerprint(KEY, REPOSITORY, 'v1')
+
+    for (const stored of [computeFingerprint('v1'), computeFingerprint('another-value')]) {
+      const results = await verifyGitHubSecrets([secret([REPOSITORY])], 'production', store(stored), { fingerprintKey: keyReader() })
+      expect(results).toEqual([
+        { secretName: 'STORAGE_KEY', repo: 'my-org/my-app', status: 'old-format', opFingerprint: keyed, githubFingerprint: stored },
+      ])
+    }
+  })
+
+  it('reports a keyed fingerprint of another value, or under another key, as a mismatch', async () => {
+    await opHolds('v1')
+    const { verifyGitHubSecrets } = await import('./verify-github.js')
+
+    for (const stored of [computeKeyedFingerprint(KEY, REPOSITORY, 'v0'), computeKeyedFingerprint('the-key-before', REPOSITORY, 'v1')]) {
+      const results = await verifyGitHubSecrets([secret([REPOSITORY])], 'production', store(stored), { fingerprintKey: keyReader() })
+      expect(results.map((r) => r.status)).toEqual(['mismatch'])
+    }
+  })
+
+  it('reports a target with no fingerprint variable as unverified, as without a key', async () => {
+    await opHolds('v1')
+    const { verifyGitHubSecrets } = await import('./verify-github.js')
+
+    const results = await verifyGitHubSecrets([secret([REPOSITORY])], 'production', store(null), { fingerprintKey: keyReader() })
+
+    expect(results).toEqual([{
+      secretName: 'STORAGE_KEY', repo: 'my-org/my-app', status: 'unverified',
+      opFingerprint: computeKeyedFingerprint(KEY, REPOSITORY, 'v1'), githubFingerprint: null,
+    }])
+  })
+
+  it('without a key, an fp2: fingerprint is a mismatch and an fp: one is compared as before', async () => {
+    await opHolds('v1')
+    const { verifyGitHubSecrets } = await import('./verify-github.js')
+
+    const results = await verifyGitHubSecrets(
+      [secret([REPOSITORY, ENVIRONMENT])], 'production', store(computeFingerprint('v1'), computeKeyedFingerprint(KEY, ENVIRONMENT, 'v1')),
+    )
+
+    expect(results.map((r) => r.status)).toEqual(['ok', 'mismatch'])
+    expect(results.map((r) => r.opFingerprint)).toEqual([computeFingerprint('v1'), computeFingerprint('v1')])
+  })
+
+  it('does not read the key when no GitHub target is checked', async () => {
+    const op = await opHolds('v1')
+    const { verifyGitHubSecrets } = await import('./verify-github.js')
+    const fingerprintKey = keyReader()
+
+    const results = await verifyGitHubSecrets([
+      secret([REPOSITORY], { environments: ['preview'] }),
+      secret([REPOSITORY], { onePassword: undefined }),
+      secret(undefined),
+    ], 'production', store(null), { fingerprintKey })
+
+    expect(results).toEqual([])
+    expect(fingerprintKey).not.toHaveBeenCalled()
+    expect(op).not.toHaveBeenCalled()
+  })
+
+  it('throws when the key cannot be read, before any value or fingerprint is read', async () => {
+    const op = await opHolds('v1')
+    const { verifyGitHubSecrets } = await import('./verify-github.js')
+    const ciSecrets = store(computeFingerprint('v1'))
+    const fingerprintKey = vi.fn(async (): Promise<string> => {
+      throw new Error('Failed to read fingerprintKey: not signed in')
+    })
+
+    await expect(verifyGitHubSecrets([secret([REPOSITORY])], 'production', ciSecrets, { fingerprintKey }))
+      .rejects.toThrow('Failed to read fingerprintKey: not signed in')
+
+    expect(op).not.toHaveBeenCalled()
+    expect(ciSecrets.getFingerprint).not.toHaveBeenCalled()
   })
 })

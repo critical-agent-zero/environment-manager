@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { getGitHubTargets } from './github-targets.js'
+import { checksGitHubTargets, getGitHubTargets } from './github-targets.js'
 import type { SecretRotationConfig } from './types.js'
 
 type Account = NonNullable<SecretRotationConfig['opServiceAccount']>
@@ -59,5 +59,30 @@ describe('getGitHubTargets: the target an op-service-account entry brings with i
   it('is not added for an entry without the block, or of another type', () => {
     expect(getGitHubTargets(entry(undefined))).toEqual([])
     expect(getGitHubTargets(entry({ ...ACCOUNT, ...PAIR }, { type: 'external' }))).toEqual([])
+  })
+})
+
+describe('checksGitHubTargets: whether a command has a GitHub target to check', () => {
+  const secret = (overrides: Partial<SecretRotationConfig> = {}): SecretRotationConfig => ({
+    name: 'deploy-key',
+    type: 'external',
+    onePassword: { itemId: 'Deploy key', field: 'credential' },
+    github: [{ owner: 'my-org', repo: 'my-app', secretName: 'DEPLOY_KEY' }],
+    environments: ['production'],
+    ...overrides,
+  })
+
+  it('is true for a secret of the environment with a 1Password value and a GitHub target', () => {
+    expect(checksGitHubTargets([secret()], 'production')).toBe(true)
+    expect(checksGitHubTargets([secret({ github: undefined }), secret()], 'production')).toBe(true)
+    expect(checksGitHubTargets([entry(PAIR)], 'production')).toBe(true)
+  })
+
+  it('is false without such a secret: another environment, no 1Password value, or no target', () => {
+    expect(checksGitHubTargets([], 'production')).toBe(false)
+    expect(checksGitHubTargets([secret()], 'preview')).toBe(false)
+    expect(checksGitHubTargets([secret({ onePassword: undefined })], 'production')).toBe(false)
+    expect(checksGitHubTargets([secret({ github: undefined }), secret({ github: [] })], 'production')).toBe(false)
+    expect(checksGitHubTargets([entry({ settingsLocalPath: '.claude/settings.local.json' })], 'production')).toBe(false)
   })
 })

@@ -16,6 +16,18 @@ describe('formatGitHubVerification', () => {
     ])
   })
 
+  it('prints a fingerprint from before fingerprintKey as old format, with what rewrites it', () => {
+    expect(formatGitHubVerification([
+      { secretName: 'DEPLOY_KEY', repo: 'my-org/my-app', status: 'old-format', opFingerprint: 'fp2:a', githubFingerprint: 'fp:b' },
+      { secretName: 'API_TOKEN', repo: 'my-org/my-app', status: 'mismatch', opFingerprint: 'fp2:a', githubFingerprint: 'fp2:b' },
+    ])).toEqual([
+      'GitHub Secrets (my-org/my-app):',
+      '  DEPLOY_KEY: OLD FORMAT (its fingerprint was made without fingerprintKey; sync --apply rewrites the secret and its fingerprint)',
+      '  API_TOKEN: MISMATCH (op: fp2:a github: fp2:b)',
+      '',
+    ])
+  })
+
   it('groups an environment\'s secrets under the repository and that environment, and prints a failed target\'s error', () => {
     expect(formatGitHubVerification([
       { secretName: 'STORAGE_KEY', repo: 'my-org/my-app', status: 'ok' },

@@ -118,6 +118,21 @@ function checkOnePassword(errors: string[], where: string, onePassword: unknown)
   checkText(errors, where, 'onePassword.field', onePassword.field, { required: true, rule: opArgument })
 }
 
+/**
+ * What is wrong with a value that must be an op:// reference, to follow its
+ * key in a message, or undefined. A literal value is refused: the file is
+ * reviewed and committed, and must not hold the credential itself.
+ */
+function opReferenceProblem(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') return 'has an empty value'
+  if (typeof value !== 'string' || !value.startsWith('op://')) return 'must be an op:// reference, not a literal value'
+  const segments = value.replace('op://', '').split('/')
+  if (segments.length < 3) {
+    return `op:// URI should have at least 3 path segments (vault/item/field), got ${segments.length}`
+  }
+  return undefined
+}
+
 /** How messages name an entry: by its name, quoted as JSON, or by its position when it has none. */
 function entryLabel(kind: 'secret' | 'database', entry: Record<string, unknown>, index: number): string {
   return typeof entry.name === 'string' && entry.name !== '' ? `${kind} ${JSON.stringify(entry.name)}` : `${kind}s[${index}]`
@@ -426,21 +441,17 @@ export function validateRotationConfig(config: RotationConfig): string[] {
         errors.push(nameProblem)
         continue
       }
-      if (value === undefined || value === null || value === '') {
-        errors.push(`toolEnv "${key}" has an empty value`)
-        continue
-      }
-      if (typeof value !== 'string' || !value.startsWith('op://')) {
-        errors.push(`toolEnv "${key}" must be an op:// reference, not a literal value`)
-        continue
-      }
-      {
-        const segments = value.replace('op://', '').split('/')
-        if (segments.length < 3) {
-          errors.push(`toolEnv "${key}" op:// URI should have at least 3 path segments (vault/item/field), got ${segments.length}`)
-        }
-      }
+      const valueProblem = opReferenceProblem(value)
+      if (valueProblem) errors.push(`toolEnv "${key}" ${valueProblem}`)
     }
+  }
+
+  // The key of the GitHub fingerprints: a reference like a toolEnv value. A
+  // key that is there needs one, so `fingerprintKey:` with nothing after it
+  // is refused and does not quietly mean fingerprints without a key.
+  if (config.fingerprintKey !== undefined) {
+    const problem = opReferenceProblem(config.fingerprintKey)
+    if (problem) errors.push(`fingerprintKey ${problem}`)
   }
 
   const secrets = entries(errors, 'secret', config.secrets ?? [])

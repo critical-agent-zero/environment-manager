@@ -1,6 +1,7 @@
-import { computeFingerprint } from './fingerprint.js'
+import { fingerprintFor, isUnkeyedFingerprint } from './fingerprint.js'
 import { resolveOpField, readOpItemField } from './op-field.js'
 import { environmentArg, getGitHubTargets } from './github-targets.js'
+import type { GitHubFingerprintOptions } from './fingerprint-key.js'
 import type {
   CISecretStore,
   SecretRotationConfig,
@@ -14,6 +15,7 @@ export async function verifyGitHubSecrets(
   secrets: SecretRotationConfig[],
   env: string,
   ciSecrets: CISecretStore,
+  options: GitHubFingerprintOptions = {},
 ): Promise<GitHubSecretVerification[]> {
   const results: GitHubSecretVerification[] = []
 
@@ -24,11 +26,14 @@ export async function verifyGitHubSecrets(
     const targets = getGitHubTargets(secret)
     if (targets.length === 0) continue
 
+    // Undefined without `fingerprintKey`; throws when the key cannot be read.
+    const key = await options.fingerprintKey?.()
+
     const opField = resolveOpField(secret.onePassword.field, env)
     const opValue = await readOpField(secret.onePassword.itemId, opField)
-    const opFp = computeFingerprint(opValue)
 
     for (const target of targets) {
+      const opFp = fingerprintFor(key, target, opValue)
       const where = {
         secretName: target.secretName,
         repo: `${target.owner}/${target.repo}`,
@@ -49,6 +54,9 @@ export async function verifyGitHubSecrets(
         status = 'unverified'
       } else if (ghFp === opFp) {
         status = 'ok'
+      } else if (key !== undefined && isUnkeyedFingerprint(ghFp)) {
+        // Made before the key, or by a run without it: not evidence that the value differs.
+        status = 'old-format'
       } else {
         status = 'mismatch'
       }

@@ -46,6 +46,15 @@ export function getGitHubTargets(secret: SecretRotationConfig): GitHubTarget[] {
 }
 
 /**
+ * Whether `sync`, `verify` or the push after a rotation would check a GitHub
+ * target for one of `secrets` in `env`: a secret that lists the environment,
+ * has a value in 1Password and somewhere in GitHub to put it.
+ */
+export function checksGitHubTargets(secrets: SecretRotationConfig[], env: string): boolean {
+  return secrets.some((secret) => secret.environments.includes(env) && Boolean(secret.onePassword) && getGitHubTargets(secret).length > 0)
+}
+
+/**
  * The trailing environment argument for a CISecretStore call: present only for
  * an environment target, so a repository target's calls are exactly as before.
  */

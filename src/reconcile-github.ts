@@ -1,4 +1,5 @@
-import { computeFingerprint } from './fingerprint.js'
+import { fingerprintFor } from './fingerprint.js'
+import type { GitHubFingerprintOptions } from './fingerprint-key.js'
 import { resolveOpField, readOpItemField } from './op-field.js'
 import { environmentArg, getGitHubTargets } from './github-targets.js'
 import type {
@@ -25,6 +26,7 @@ export async function reconcileGitHubSecrets(
   env: string,
   ciSecrets: CISecretStore,
   readSecret: SecretReader = defaultReadOpField,
+  options: GitHubFingerprintOptions = {},
 ): Promise<GitHubReconcileResult[]> {
   const results: GitHubReconcileResult[] = []
 
@@ -34,6 +36,11 @@ export async function reconcileGitHubSecrets(
 
     const targets = getGitHubTargets(secret)
     if (targets.length === 0) continue
+
+    // Undefined without `fingerprintKey`. A stored `fp:` fingerprint never
+    // equals a keyed one, nor one key's another's: both are drift below, so
+    // adding or changing the key rewrites the secret and its fingerprint.
+    const key = await options.fingerprintKey?.()
 
     let opValue: string
     try {
@@ -52,10 +59,9 @@ export async function reconcileGitHubSecrets(
       continue
     }
 
-    const opFp = computeFingerprint(opValue)
-
     for (const target of targets) {
       try {
+        const opFp = fingerprintFor(key, target, opValue)
         const env = environmentArg(target)
         const ghFp = await ciSecrets.getFingerprint(target.owner, target.repo, target.secretName, ...env)
 

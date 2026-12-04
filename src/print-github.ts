@@ -22,6 +22,8 @@ export function formatGitHubVerification(results: GitHubSecretVerification[]): s
         lines.push(`  ${s.secretName}: UNVERIFIED (no fingerprint variable)`)
       } else if (s.status === 'error') {
         lines.push(`  ${s.secretName}: ERROR (${s.error})`)
+      } else if (s.status === 'old-format') {
+        lines.push(`  ${s.secretName}: OLD FORMAT (its fingerprint was made without fingerprintKey; sync --apply rewrites the secret and its fingerprint)`)
       } else {
         lines.push(`  ${s.secretName}: MISMATCH (op: ${s.opFingerprint} github: ${s.githubFingerprint})`)
       }

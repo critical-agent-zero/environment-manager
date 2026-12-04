@@ -38,7 +38,7 @@ function yamlExamples(): Example[] {
 }
 
 const MANIFEST_KEYS = ['shared', 'projects', 'ignore']
-const ROTATION_KEYS = ['vault', 'toolEnv', 'databases', 'secrets']
+const ROTATION_KEYS = ['vault', 'toolEnv', 'fingerprintKey', 'databases', 'secrets']
 const SECRET_KEYS = ['onePassword', 'github', 'claudeCode', 'opServiceAccount']
 
 /** What rotation.yaml would hold if it were this example alone. */
@@ -123,6 +123,9 @@ describe('README examples', () => {
     const toolEnv = Object.assign({}, ...rotation.map((r) => r.config.toolEnv ?? {}))
     // The idp-client example names the `main` database: the rules between entries apply here.
     expect(secrets.some((s) => s.type === 'idp-client' && databases.some((d) => d.name === s.idpDatabase))).toBe(true)
-    expect(validateRotationConfig({ toolEnv, databases, secrets })).toEqual([])
+    const fingerprintKey = rotation.map((r) => r.config.fingerprintKey).find((key) => key !== undefined)
+    // The `fingerprintKey` example is among them, and is the reference it claims to be.
+    expect(fingerprintKey).toMatch(/^op:\/\//)
+    expect(validateRotationConfig({ toolEnv, fingerprintKey, databases, secrets })).toEqual([])
   })
 })

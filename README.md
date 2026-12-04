@@ -14,6 +14,8 @@ You need Node 22 or later and the [1Password CLI](https://developer.1password.co
 
 Run every command from the root of your repository.
 
+If you come from 0.4.0, read [Upgrading from 0.4](#upgrading-from-04) first: later releases refuse several things that it accepted.
+
 ## Render a .env file
 
 The simplest use. Describe the variables in a manifest, using `op://` references for secrets:
@@ -79,7 +81,7 @@ npx environment-manager sync production          # preview
 npx environment-manager sync production --apply  # write
 ```
 
-GitHub does not let anyone read a secret back, so when `sync` writes a secret it also stores a short fingerprint of the value in a repository variable named `<SECRET>__FINGERPRINT`. `verify` compares those fingerprints. A fingerprint is a truncated SHA-256 hash: it does not reveal a long random secret, but anyone who can read the repository's variables could guess a short or predictable one. Only sync secrets that are long and random.
+GitHub does not let anyone read a secret back, so when `sync` writes a secret it also stores a fingerprint of the value in a repository variable named `<SECRET>__FINGERPRINT`. `verify` compares those fingerprints. Unless you set a [fingerprint key](#fingerprint-key), a fingerprint is a truncated SHA-256 hash: it does not reveal a long random secret, but anyone who can read the repository's variables could guess a short or predictable one. Only sync secrets that are long and random. Such a reader can also test a value obtained elsewhere against a fingerprint, and see which targets hold the same value; a fingerprint key prevents all three.
 
 GitHub access uses `GITHUB_TOKEN` if it is set, in the environment or under [`toolEnv`](#credentials-the-tool-itself-needs), and otherwise your `gh` CLI login.
 
@@ -114,6 +116,38 @@ secrets:
   - **Environments: read and write**, for the environment's secrets and variables;
   - **Actions: read**, to look the environment up.
   - Repository targets need **Secrets: read and write** and **Variables: read and write**, as before.
+
+### Fingerprint key
+
+Without a key, a fingerprint is `fp:` and the first 16 hex characters of the value's SHA-256. Anyone can work that out from a value. So whoever can read the repository's variables can do three things without ever trying a value against the service it belongs to:
+
+- confirm a guess at a short or predictable secret;
+- test a value obtained elsewhere, such as one found in a log or a backup, to learn whether it is the current secret;
+- see that two targets hold the same value, because equal values have equal fingerprints.
+
+The last two work on long random secrets as well. `fingerprintKey` closes all three. It is a top-level key of `rotation.yaml`, and an `op://` reference to a key that you keep in 1Password:
+
+```yaml
+fingerprintKey: "op://My Vault/environment-manager/fingerprint_key"
+```
+
+With it, a fingerprint is `fp2:` and an HMAC-SHA-256, as 64 hex characters, made with that key. Without the key nobody can work a fingerprint out from a value, so a reader of the variables has nothing to test a value against. What is hashed is the target and the value together: the owner, the repository, the GitHub environment if the target has one, the secret name, and the value. So one value at two targets gives two different fingerprints.
+
+- **Make the key long and random**, and use it for nothing else. For example, store the output of `openssl rand -hex 32` in a field of a 1Password item, and name that field in the reference. A key that can be guessed protects nothing. The tool refuses an empty key and cannot judge any other.
+- **The key must be readable wherever `sync`, `rotate` or `verify` run:** on your machine, in CI and in the [scheduled job](#scheduled-rotation-on-macos). A [1Password service account](#1password-service-account-tokens) that runs one of them needs the key's item in its vault. Each command reads the key once, and only when it has a GitHub target to check: `rotate --due` with nothing due still exits without contacting 1Password.
+- **A key that cannot be read is an error.** The command names `fingerprintKey`, exits 1, and compares and writes nothing. It never falls back to a fingerprint without a key. `sync` and `rotate --apply` read the key before they write or rotate anything.
+- **Migration needs no command.** An `fp:` fingerprint never equals an `fp2:` one, so the next `sync <env> --apply` writes each secret again, with its new fingerprint. Run it once for each of your [environments](#environments). Until then, `verify` and the `sync` preview report such a target as `OLD FORMAT` and not as a mismatch, because a fingerprint made without the key does not say whether the value changed. `verify` still exits 1:
+
+  ```
+  GitHub Secrets (my-org/my-app):
+    DEPLOY_KEY: OLD FORMAT (its fingerprint was made without fingerprintKey; sync --apply rewrites the secret and its fingerprint)
+  ```
+
+- **Run `schedule install` again after you add the key.** A [scheduled job](#scheduled-rotation-on-macos) uses its own copy of `rotation.yaml`, taken before the key was there. Until then it writes an `fp:` fingerprint for each secret it rotates, which `verify` reports as `OLD FORMAT` and the next `sync --apply` rewrites. A release of this package from before the key ignores it and does the same, so upgrade wherever `sync` or `rotate` runs.
+- **A new key rewrites everything, like a new value.** After the key changes, `verify` reports every target as `MISMATCH`, and the next `sync --apply` writes each secret and its fingerprint again. The same happens to one target when its name changes in `rotation.yaml`, even if only the case of a letter changes: the names are hashed as they are written there. When the key is removed, the next `sync --apply` goes back to `fp:` fingerprints.
+- **What a fingerprint still shows.** A fingerprint that changes shows that the value changed, and GitHub shows when. One that returns to what it was shows that the earlier value is back. The key hides what a value is and which targets share it, not that it was replaced.
+
+`rotation.yaml` is [refused](#rules-for-rotationyaml) when `fingerprintKey` is not an `op://` reference that names a vault, an item and a field. A key written into the file itself is refused like any other value that is not a reference: the file is committed and reviewed, and the key belongs in 1Password.
 
 ## Rotate secrets
 
@@ -271,7 +305,7 @@ In an `opServiceAccount` block, `settingsLocalPath`, `githubRepo`, `githubSecret
 
 When a request is built, each of these names is also encoded as one segment of the address, so a name can never move a request to another path.
 
-Other sections give the rules for their own keys: `toolEnv` under [Credentials the tool itself needs](#credentials-the-tool-itself-needs), `environment` on a GitHub target under [Environment secrets](#environment-secrets), a database's branches under [Neon databases](#neon-databases), and an `idp-client` secret's database under [OIDC client secrets](#oidc-client-secrets).
+Other sections give the rules for their own keys: `toolEnv` under [Credentials the tool itself needs](#credentials-the-tool-itself-needs), `fingerprintKey` under [Fingerprint key](#fingerprint-key), `environment` on a GitHub target under [Environment secrets](#environment-secrets), a database's branches under [Neon databases](#neon-databases), and an `idp-client` secret's database under [OIDC client secrets](#oidc-client-secrets).
 
 ## Environments
 
@@ -322,6 +356,8 @@ It accepts these two names and no other:
 - **The scheduled job does not have your shell's environment.** The [LaunchAgent](#scheduled-rotation-on-macos) is not started from your shell, so a variable you export there does not reach it. It takes `NEON_API_KEY` from `toolEnv`, and its GitHub access from `toolEnv` or your `gh` login.
 
 The `vault` setting is used when a command looks up an item by ID. The `OP_VAULT` environment variable overrides it.
+
+The key of the GitHub fingerprints is not a `toolEnv` entry. It has a key of its own, [`fingerprintKey`](#fingerprint-key), which is always read from 1Password and never from the environment.
 
 ## Neon databases
 
@@ -710,7 +746,7 @@ If the leaked token may be older than the last rotation, every account on that l
 
 ## Security notes
 
-- **Fingerprints.** `verify` relies on truncated SHA-256 fingerprints stored as GitHub repository variables. They do not reveal long random secrets, but they would let someone with read access confirm a guess at a short or predictable one.
+- **Fingerprints.** `verify` relies on fingerprints stored as GitHub variables, which anyone with read access to the repository's variables can read. Without a [fingerprint key](#fingerprint-key) they are truncated SHA-256 hashes. They do not reveal long random secrets, but they let such a reader confirm a guess at a short or predictable one, and, for any secret, test a value obtained elsewhere without trying it against its service. Equal values also have equal fingerprints, so the reader sees which targets hold the same value, where `rotation.yaml` does not already say so. With `fingerprintKey` a fingerprint is an HMAC under a key kept in 1Password, made for its one target: without the key it can be neither tested nor compared with another. With or without a key, a fingerprint that changes still shows that the value changed.
 - **Secrets on disk.** Three kinds of file receive secret values in plaintext:
   - **`.env` files**, written by `render` to the path given with `--out` (`./.env` by default). Mode `0600`, set on every write.
   - **The Claude Code settings file** at `opServiceAccount.settingsLocalPath`, for an entry that names one, which holds the service account token as `env.OP_SERVICE_ACCOUNT_TOKEN`. Written by `sync --apply`, and by `rotate --apply` except in a scheduled run. Mode `0600`, set whenever the token in it changes.
@@ -740,6 +776,126 @@ To report a security problem that is not listed here, do not open a public issue
 
 Run `npx environment-manager <command> --help` for every option.
 
+## Upgrading from 0.4
+
+Releases after 0.4.0 refuse several things that 0.4.0 accepted, and `rotate --apply` asks before it acts. This section lists each such change: what you see, and what to do. `render` and the manifests are unchanged.
+
+Upgrade the package wherever the tool runs: on your machine, in CI and in cron. Then run a preview for each environment you use:
+
+```sh
+npx environment-manager rotate production
+```
+
+A preview rotates nothing. It first checks `rotation.yaml` and the environment name, before it reads a credential, and says what is wrong with them. When both are in order it shows what `--apply` would rotate, with the Neon branch of each database.
+
+### `rotate --apply` asks first, and needs `--yes` where it cannot ask
+
+- **What changes.** In a terminal, `rotate --apply` lists what it is about to rotate and waits for `y`. Anywhere else, such as cron, CI, a script or a pipe, it rotates nothing and exits 1 unless it has `--yes`. That holds on a day with nothing due as well.
+- **What to do.** Add `--yes` to every `rotate ... --apply` that runs unattended:
+
+  ```sh
+  npx environment-manager rotate production --due --apply --yes
+  ```
+
+  0.4.0 does not know `--yes` and fails on it, so add it when you upgrade, not before. A wrapper that runs the command on a pseudo-terminal needs it too. The LaunchAgent gets it from `schedule install`; see [The scheduled job on macOS](#the-scheduled-job-on-macos) below. [Rotate secrets](#rotate-secrets) has the details.
+
+### `--secret` and `--service` rotate only what they name
+
+- **What changes.** In 0.4.0, `rotate <env> --secret <name>` rotated that secret and every database, and `--service <name>` that database and every secret. Each now rotates only what it names.
+- **What to do.** Where a script relied on the rest being rotated too, give it a second command: `rotate <env> --mode db` rotates every database, and `rotate <env> --mode secrets` every secret.
+- **Now an error.** Each of these exits 1 and rotates nothing, where 0.4.0 exited 0 and rotated something else, or nothing. Correct the command:
+  - a `--secret` or `--service` name that `rotation.yaml` does not define;
+  - a `--mode` other than `db`, `secrets` or `all`;
+  - `--mode db` with `--secret`, and `--mode secrets` with `--service`.
+
+### An environment name no longer falls back to production
+
+- **What changes.** For a database, 0.4.0 took every name except `preview` to mean the production branch. So `rotate staging --apply`, or a mistyped `rotate prod --apply`, reset the production password. Now:
+  - a database is rotated only in an [environment](#environments) it has a branch for, and is shown as `skipped` in any other;
+  - `sync`, `verify`, `rotate`, `record` and `schedule install` exit 1 for a name that `rotation.yaml` does not use. The names it uses are `production`, `preview`, those in a secret's `environments`, and the keys of a database's `neon.branches`.
+- **What to do.** `productionBranchId` and `previewBranchId` work as before, for `production` and `preview`. If you run commands under another name that should reach a database, such as a production environment called `live`, give the database a branch for that name:
+
+  ```yaml
+      neon:
+        projectId: "your-project-id"
+        branches:
+          live: "br-production-id"
+        roleName: app_user
+  ```
+
+  Until then the database is skipped under that name. All environments of a database except `preview` are kept in one 1Password field, so they must name the same branch; see [Neon databases](#neon-databases). Where a script or a cron line passes a name that is not used, correct the name.
+
+### Every command checks `rotation.yaml`
+
+- **What changes.** 0.4.0 checked two things, in `sync`, `verify` and `rotate`: that each `toolEnv` value is an `op://` reference, and how a GitHub target names its environment. Now `sync`, `verify`, `rotate`, `record`, `schedule install` and `schedule status` check the whole file against the [rules for rotation.yaml](#rules-for-rotationyaml) before they do anything else. A file that breaks a rule is refused: the command lists every problem, naming the entry and the key, and exits 1.
+- **What to do.** Correct what the list names. A file that 0.4.0 loaded is refused when it has:
+
+  | `rotation.yaml` has | what to do |
+  | --- | --- |
+  | a secret without `environments` | Add the list. With `environments: []` the secret belongs to no environment. |
+  | a secret without a `name`, or with a `type` that is not one of the [types](#rotate-secrets) | Give it both. |
+  | a database without `onePassword`, or with no branch | Give it `onePassword` with `itemId` and `field`, and `productionBranchId`, `previewBranchId` or an entry under `neon.branches`. |
+  | `productionBranchId` or `previewBranchId` with an empty value | Leave the key out. |
+  | a database whose `field` ends in `_preview`, with different branches for `production` and `preview` | Write the field as `production` has it. The tool appends `_preview` for `preview`. |
+  | an `idp-client` secret without `oidcClientId` or `idpDatabase`, or with an `idpDatabase` that is not the `name` of a database | Add what is missing, or correct the name. 0.4.0 rotated such a secret in 1Password and never wrote it to the database. |
+  | an `idp-client` secret that lists an environment its database has no branch for | Add the branch under `neon.branches`, or take the environment off the list. |
+  | a `byteLength` that is not a whole number of 16 or more | Raise it, or leave it out for 32. Write a number, not text: `byteLength: 32`. |
+  | a control character, such as a tab, a line break or an escape sequence, in the `name` of a secret or a database or in `oidcClientId` | Remove it. |
+  | a `secretName` with anything but letters, digits and `_`, or one that starts with a digit | Correct it. GitHub accepts no such name. |
+  | an `owner` or a `repo` with anything but letters, digits, `.`, `_` and `-` | Correct it. |
+  | a Neon `projectId` or branch id with anything but letters, digits and `-` | Correct it. |
+  | an `itemId`, a `field` or an `accountName` that starts with `-` | Name the item by its ID, or rename the field or the account. |
+  | a `claudeCode` mapping with neither `envVar` nor `header` | Add one of the two, or remove the mapping. |
+  | a `settingsLocalPath` that is absolute, or that leaves the repository through `..` | Use a path from the repository root to a file inside the repository. |
+  | a list or a bare value where the file should be a mapping | Write the keys `databases` and `secrets` at the top level. 0.4.0 loaded such a file as an empty one. |
+
+  `toolEnv` and `opServiceAccount` have rules of their own, in the next two sections.
+- **`schedule status` checks the file too.** It exits 1 for a `rotation.yaml` that is not valid, and for a missing one it no longer prints the status before the error.
+- **Scripts that read the output.** The list of problems follows `Error: config validation failed:`, or `Rotation failed: config validation failed:` from `rotate`. `sync` and `verify` of 0.4.0 printed `Config validation failed:`.
+
+### `toolEnv` takes two names, and sets no environment variable
+
+- **What changes.** `toolEnv` accepts `NEON_API_KEY` and `GITHUB_TOKEN` only. A file with any other name there is refused, by every command that checks it. The two values go to the Neon and GitHub requests and are no longer added to the tool's environment, so `op`, `gh` and any other program a command starts do not receive them.
+- **What to do.** Remove every other entry, and set that variable in the environment the command runs in: the shell, the CI job or the cron line. For `OP_VAULT`, use the top-level `vault` key. A wrapper that read `NEON_API_KEY` or `GITHUB_TOKEN` from the environment of a program the tool started must get it from the real environment. See [Credentials the tool itself needs](#credentials-the-tool-itself-needs).
+
+### `opServiceAccount` is checked as a whole
+
+- **What changes.** An `opServiceAccount` block is checked by every command, on any secret that has one, also one that is never rotated. `rotation.yaml` is refused when the block:
+  - lacks `accountName`, `vault`, `permissions` or `expiresIn`, or gives one of them a value that is not text. Write `expiresIn: 90d`, not `expiresIn: 90`;
+  - has `environment`. 0.4.0 ignored that key. Remove it, or rename it to `githubEnvironment` if you meant a GitHub environment secret;
+  - has `githubRepo` without `githubSecretName`, or the other way round. Give both, or neither;
+  - has a `githubRepo` that is not one owner and one repository. 0.4.0 took `my-org/my-app/extra` for `my-org/my-app`.
+
+  [Where the token goes](#where-the-token-goes) has the whole list.
+- **A token that would be kept nowhere is not created.** `rotate --apply` reports an entry as failed, and creates no account, when the entry has neither `onePassword` nor `settingsLocalPath`. It does the same for an entry with `settingsLocalPath` and no `onePassword` in a scheduled run, which does not write that file, and when the file is not valid JSON. 0.4.0 created the account in each case and lost its token. Give the entry `onePassword`.
+- **New accounts have the date in their name.** A rotation creates the account as `accountName`, a `-` and the UTC date and time, such as `my-app-automation-20261204T143544Z`. `rotation.yaml` needs no change. The tool now records the accounts it creates and lists the ones a rotation replaced, until they expire or you run `mark-revoked`. It has no record of the accounts 0.4.0 created: look through the service accounts on 1Password.com once, and revoke the ones that were replaced. See [Superseded accounts](#superseded-accounts).
+
+### The scheduled job on macOS
+
+- **What changes.** A LaunchAgent that 0.4.0 installed keeps running 0.4.0, with the copy of `rotation.yaml` it took then, whatever you install in the repository. `schedule status <env>` shows the release it is pinned to.
+- **What to do.** Once `rotation.yaml` passes the preview above, run this in the repository, for each environment that has an agent:
+
+  ```sh
+  npx environment-manager schedule install production
+  ```
+
+  It pins the agent to the release you run, writes its command with `--yes`, and copies and approves `rotation.yaml` as it is now. From then on the agent compares its copy with that approval on every run, and rotates nothing when the two differ; see [Scheduled rotation on macOS](#scheduled-rotation-on-macos). `schedule install` refuses a `rotation.yaml` that is not valid, and an environment name that is not used.
+- **`EM_SCHEDULED` belongs to the LaunchAgent.** It was never documented. If a cron line or a CI job of yours sets it, remove it there: with the variable set, `rotate` looks for the agent's `approved.json`, and rotates nothing without it.
+
+### What needs nothing from you
+
+- `sync --apply` sets `~/.claude.json` to mode `0600` when it changes a value in it.
+- `rotate` prints the Neon branch beside each database. `rotate --apply` and `sync --apply` print one more line under an OIDC client they update, which names the command that clears the previous secret.
+- These are new and optional: `neon.branches`, `opServiceAccount.githubEnvironment`, an `opServiceAccount` block without `settingsLocalPath` or without a GitHub secret, [`secretStorage`](#hashed-client-secrets), [`fingerprintKey`](#fingerprint-key), and the commands [`clear-previous`](#oidc-client-secrets) and [`mark-revoked`](#superseded-accounts). A release from before a key ignores it, so upgrade everywhere before you set `secretStorage` or `fingerprintKey`.
+
+### If you import the package
+
+- `validateRotationConfig` returns the errors listed above, and `loadRotationConfig` throws for a file that is not a mapping.
+- `rotateDatabase` returns a `skipped` outcome for an environment the database has no branch for, and `reconcileOidcClients` an error for that client. Neither uses the production branch for another name.
+- `rotateSecret` creates a service account under the dated name, and returns an `error` outcome in the three cases above in which the token would be kept nowhere.
+- `GitHubCISecretStore` and `NeonDatabaseProvider` throw for an owner, repository, secret name, environment, project, branch or role that is empty, `.` or `..`. `OnePasswordSecretStore` throws for an item or a field that starts with `-`.
+- In the types, `neon.productionBranchId` and `neon.previewBranchId` are optional, and so are `settingsLocalPath`, `githubRepo` and `githubSecretName` of `opServiceAccount`.
+
 ## Contributing
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org): `feat: ...`, `fix: ...`, `docs: ...`, and so on, with `!` or a `BREAKING CHANGE:` footer for breaking changes. `npm install` sets up a hook that checks each message, and CI rejects pull requests whose commits do not follow the format. [CHANGELOG.md](CHANGELOG.md) is generated from these messages, so write them for the people reading it.
@@ -761,6 +917,8 @@ The repository has GitHub's push protection on, so a push that contains a secret
    ```sh
    git tag -a v1.2.3 -m v1.2.3 && git push origin v1.2.3
    ```
+
+The changelog has one line for each change: the subject of its commit. What a breaking change asks of the people who upgrade is not in it. That is written in this README, as [Upgrading from 0.4](#upgrading-from-04) is for the releases after 0.4.0.
 
 The publish workflow stages the release on npm, where a maintainer approves it, and creates a GitHub release with the same notes.
 

@@ -122,7 +122,7 @@ Change `type` to tell the tool how to make a new value:
 | --- | --- |
 | `random` | Generates a new random value (`byteLength`, `format: hex` or `alphanumeric`). |
 | `idp-client` | Generates a new OIDC client secret; see [OIDC client secrets](#oidc-client-secrets). |
-| `op-service-account` | Creates a new 1Password service account token. Needs a signed-in person. |
+| `op-service-account` | Creates a new 1Password service account token; see [1Password service account tokens](#1password-service-account-tokens). Needs a signed-in person. |
 | `external` | Nothing. You rotate it by hand; the tool still syncs and verifies it. |
 | `github-pat` | Nothing. GitHub has no API for creating fine-grained tokens. |
 
@@ -144,7 +144,7 @@ npx environment-manager rotate production --apply        # rotate everything rot
 npx environment-manager rotate production --apply --secret session-secret
 ```
 
-A rotation writes the new value to 1Password first, then pushes the secrets it rotated to GitHub and updates any OIDC databases, so they change in the same step. Claude Code settings are only updated by `sync --apply`. Anything else that reads the secret, such as a `.env` file on a server, picks up the new value the next time you render it.
+A rotation writes the new value to 1Password first, then pushes the secrets it rotated to GitHub and updates any OIDC databases, so they change in the same step. A rotated `op-service-account` token is also written to its Claude Code settings file, except in a scheduled run. [Claude Code MCP servers](#claude-code-mcp-servers) are only updated by `sync --apply`. Anything else that reads the secret, such as a `.env` file on a server, picks up the new value the next time you render it.
 
 `rotationIntervalDays` says how often a secret should change. `rotate --due` rotates only the secrets that are overdue. For secrets you rotate by hand, run `npx environment-manager record production deploy-key` afterwards to restart the clock; `sync` and `rotate` warn about any that are overdue.
 
@@ -225,9 +225,106 @@ If you run your own OIDC provider, the `idp-client` type keeps a client's secret
 
 When the secret changes, the old value moves to `previous_client_secret`, so a provider that checks both columns keeps accepting it while clients update. The tool does not clear that column; the old secret stays valid until the next rotation.
 
+## 1Password service account tokens
+
+A [1Password service account](https://developer.1password.com/docs/service-accounts/) lets `op` read a vault without a signed-in person: in CI, and in Claude Code sessions. An `op-service-account` entry creates the account's token when it is rotated, and puts it in both places.
+
+```yaml
+secrets:
+  - name: op-token
+    type: op-service-account
+    rotationIntervalDays: 60
+    opServiceAccount:
+      accountName: my-app-automation
+      vault: My Vault
+      permissions: read_items
+      expiresIn: 90d
+      settingsLocalPath: .claude/settings.local.json
+      githubRepo: my-org/my-app
+      githubSecretName: OP_SERVICE_ACCOUNT_TOKEN
+    onePassword: { itemId: "Service account", field: "credential" }
+    environments: [production]
+```
+
+`onePassword` names the item and field where the token itself is kept. Every `opServiceAccount` key is required:
+
+| key | meaning |
+| --- | --- |
+| `accountName` | The name `rotate` gives the service account it creates. Every rotation creates a new account and passes this same name. |
+| `vault` | The vault the account can use. It gets no other vault. |
+| `permissions` | What the account may do in that vault: `read_items`, or a comma-separated list such as `read_items,write_items`. See [What to grant](#what-to-grant). |
+| `expiresIn` | How long the new token is valid, as `op` writes a duration: `90d`, `12w`, `2160h`. Make it longer than `rotationIntervalDays`, or the token expires before it is replaced. |
+| `settingsLocalPath` | The Claude Code settings file that receives the token, as `env.OP_SERVICE_ACCOUNT_TOKEN`. A path from the repository root, usually `.claude/settings.local.json`. The file is created if it is missing, and its other settings are kept. |
+| `githubRepo` | The repository, as `owner/repo`, that receives the token as a repository secret. |
+| `githubSecretName` | The name of that secret, usually `OP_SERVICE_ACCOUNT_TOKEN`. |
+
+What each command does with the entry:
+
+- **`rotate <env> --apply`** runs `op service-account create <accountName> --expires-in <expiresIn> --vault <vault>:<permissions>`, stores the new token in the `onePassword` field, writes it to the settings file and pushes it to the GitHub secret. Creating a service account needs a signed-in person, so the entry is refused while `OP_SERVICE_ACCOUNT_TOKEN` is set. A [scheduled](#scheduled-rotation-on-macos) run leaves the settings file alone.
+- **`sync <env> --apply`** reads the token from 1Password and writes it to the GitHub secret and to the settings file.
+- **`verify <env>`** checks the GitHub secret's fingerprint, as for any other GitHub target.
+
+Claude Code sets the `env` entries of its settings for the session and for every command the session runs. So with the token in the settings file, `op` in a Claude Code session in that repository acts as the service account.
+
+The account that a rotation replaces stays valid until it expires; see [Security notes](#security-notes).
+
+### What to grant
+
+A token reaches whatever its `vault` and `permissions` allow, from every place it is stored. Keep both small:
+
+- **`permissions: read_items`.** `render`, `verify` and `sync` only read from 1Password; only `rotate` writes to it. A token for CI or for Claude Code sessions needs no more than `read_items`.
+- **A vault that holds only what the token's users need.** The account can read every item in its vault. Keep the items that CI and local sessions read in a vault of their own, and name that vault here.
+- **A separate account for an automated `rotate`.** A `rotate` that runs under a service account token, from cron or CI, needs `read_items,write_items` to store the new values. Give that job a service account of its own, and do not give its token to anything that only reads. Such a run can rotate the other types, but not an `op-service-account` entry, which needs a signed-in person.
+
+`vault`, `permissions` and `expiresIn` are only used when `rotate` creates an account. Changing them in `rotation.yaml` does nothing to a token that already exists: the new scope starts with the next rotation, and the old account keeps its own until it expires or you revoke it.
+
+### One token for CI and local sessions
+
+One entry always writes both a settings file and a repository secret, so today CI and your local Claude Code sessions hold the same token. A leak from either place exposes what both can reach. Separate accounts are better: each gets only the vault and permissions it needs, and one can be replaced without the other.
+
+An entry that serves CI only, through a GitHub environment secret, is not possible yet; it is tracked in [issue #14](https://github.com/critical-labs/environment-manager/issues/14). Until then, a CI token can be kept apart by hand: create its service account yourself, store the token in 1Password, and list it as an `external` secret with its own `github:` target, which can name a `githubEnvironment` (see [Environment secrets](#environment-secrets)). The tool syncs and verifies that token but never rotates it or writes it to a settings file. The `op-service-account` entry still writes its own repository secret.
+
+## Claude Code MCP servers
+
+An MCP server that Claude Code runs often needs a secret: an API key in the server's environment, or a token in a request header. `claudeCode` on a `rotation.yaml` entry keeps such a value in step with 1Password. The entry can be of any type, and needs `onePassword`:
+
+```yaml
+secrets:
+  - name: docs-api-key
+    type: external
+    onePassword: { itemId: "Docs API", field: "credential" }
+    claudeCode:
+      - { mcpServer: docs, envVar: DOCS_API_KEY }
+      - { mcpServer: docs-remote, header: Authorization, headerPrefix: "Bearer " }
+    environments: [production]
+```
+
+`claudeCode` is a list of mappings. Each one names a server and either `envVar` or `header`:
+
+| key | meaning |
+| --- | --- |
+| `mcpServer` | The name of an MCP server that `~/.claude.json` already defines. Required. |
+| `envVar` | Sets `env.<envVar>` of that server to the value. |
+| `header` | Sets `headers.<header>` of that server to the value. Ignored when the mapping also has `envVar`. |
+| `headerPrefix` | Text to put in front of the value in the header, such as `"Bearer "`. Only used with `header`. |
+
+- **Only `sync <env> --apply` writes these.** A preview does not look at them, and `rotate` does not push to them: run `sync --apply` after a rotation.
+- **Which server:** one under the top-level `mcpServers` of `~/.claude.json` if there is one of that name, otherwise the first project in the file that defines one. Only that one is updated. A project's own `.mcp.json` is never read or written.
+- **The server must already exist.** The tool never adds one. A name it cannot find, or a mapping with neither `envVar` nor `header`, is reported on its own line; the other mappings are still written, and the exit code does not change.
+- **The value** is read from the entry's `field` exactly as written, in every environment: `_preview` is not appended for these mappings.
+- **The file** is rewritten only when a value changed, and is then set to mode `0600`; see [Security notes](#security-notes). The rest of the file is kept.
+
 ## Security notes
 
 - **Fingerprints.** `verify` relies on truncated SHA-256 fingerprints stored as GitHub repository variables. They do not reveal long random secrets, but they would let someone with read access confirm a guess at a short or predictable one.
+- **Secrets on disk.** Three kinds of file receive secret values in plaintext:
+  - **`.env` files**, written by `render` to the path given with `--out` (`./.env` by default). Mode `0600`, set on every write.
+  - **The Claude Code settings file** at `opServiceAccount.settingsLocalPath`, which holds the service account token as `env.OP_SERVICE_ACCOUNT_TOKEN`. Written by `sync --apply`, and by `rotate --apply` except in a scheduled run. Mode `0600`, set whenever the token in it changes.
+  - **`~/.claude.json`**, where each `claudeCode` mapping puts its value in an MCP server's `env` or `headers`. Written by `sync --apply`. Mode `0600`, set whenever a value in it changes. Claude Code writes this file too and may replace it afterwards, so the mode is best effort; if it cannot be set, `sync` warns and carries on.
+
+  Mode `0600` keeps other users of the machine out. It does not keep out a program that runs as you: anything you run can read these files. For the settings file that is the purpose, because Claude Code hands the token to the session and the commands it runs. What matters is how much each secret can reach; see [What to grant](#what-to-grant).
+
+  The tool does not check that these files are ignored by git. Add your `.env` files and the settings file to `.gitignore` before the first write.
 - **Writing to 1Password.** The tool writes new values with `op item edit`, which takes them as command-line arguments. While that command runs, other users on the same machine can see the value in the process list. Run rotations on a machine you do not share.
 - **Old service accounts.** Rotating an `op-service-account` secret creates a new service account and leaves the old one valid until it expires. The 1Password CLI cannot delete service accounts; revoke old ones on 1Password.com.
 - **OIDC clients.** The previous client secret stays valid until the next rotation.
@@ -240,7 +337,7 @@ To report a security problem that is not listed here, do not open a public issue
 | --- | --- |
 | `render <name>` | Writes a `.env` file from `<name>.manifest.yaml`. |
 | `verify <env>` | Compares GitHub Actions secrets with 1Password. |
-| `sync <env>` | Pushes 1Password values to GitHub, OIDC databases, and Claude Code MCP settings. Preview unless `--apply`. |
+| `sync <env>` | Pushes 1Password values to GitHub, OIDC databases, and Claude Code (MCP servers and a service account's settings file). Preview unless `--apply`. |
 | `rotate <env>` | Rotates secrets and databases. Preview unless `--apply`. |
 | `record <env> <name>` | Records a rotation you did by hand. |
 | `schedule install\|status\|uninstall <env>` | Manages scheduled rotation on macOS. |

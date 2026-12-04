@@ -25,12 +25,16 @@ secrets:
 
 function run(cwd: string, args: string[]): { code: number; out: string } {
   try {
-    // An empty PATH: if anything reaches for op or gh, the run fails.
+    // An empty PATH: if anything reaches for op or gh, the run fails. Whatever a
+    // command would keep in the home directory stays in the temporary one.
     const out = execFileSync(process.execPath, [CLI_PATH, ...args], {
-      cwd, encoding: 'utf-8', env: { PATH: '', EM_STATE_FILE: join(cwd, 'state.json') }, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, killSignal: 'SIGKILL',
+      env: { PATH: '', HOME: cwd, EM_STATE_FILE: join(cwd, 'state.json'), EM_DATA_HOME: join(cwd, 'data') },
     })
     return { code: 0, out }
   } catch (err: any) {
+    // A CLI that hangs is stopped and fails the test here: vitest's own timer cannot fire during a synchronous spawn.
+    if (err.code === 'ETIMEDOUT') throw new Error(`environment-manager ${args.join(' ')} did not exit within 15 s and was stopped`)
     return { code: err.status ?? 1, out: `${err.stdout ?? ''}${err.stderr ?? ''}` }
   }
 }
@@ -50,9 +54,19 @@ describe('rotate --due and record', () => {
     writeFileSync(join(repo, 'state.json'), JSON.stringify({
       lastRotated: { 'production/session-secret': new Date().toISOString() },
     }))
-    const { code, out } = run(repo, ['rotate', 'production', '--due', '--apply'])
+    const { code, out } = run(repo, ['rotate', 'production', '--due', '--apply', '--yes'])
     expect(code).toBe(0)
     expect(out).toContain('nothing due for rotation in production')
+  })
+
+  it('with nothing due and no --yes, away from a terminal, exits 1 without resolving credentials', () => {
+    writeFileSync(join(repo, 'state.json'), JSON.stringify({
+      lastRotated: { 'production/session-secret': new Date().toISOString() },
+    }))
+    const { code, out } = run(repo, ['rotate', 'production', '--due', '--apply'])
+    expect(code).toBe(1)
+    expect(out).toContain('nothing due for rotation in production')
+    expect(out).toContain('Add --yes to rotate without the question.')
   })
 
   it('never selects external secrets, but warns that they are stale', () => {

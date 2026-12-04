@@ -89,5 +89,14 @@ describe('OnePasswordSecretStore', () => {
         'Failed to write field my_field of 1Password item item-123: op exited with 2',
       )
     })
+    it('refuses an item or a field that op would read as an option, without starting op', async () => {
+      await expect(store.write('--vault=Other', 'my_field', 'new-value')).rejects.toThrow(
+        '1Password item "--vault=Other" starts with "-": op would read it as an option',
+      )
+      await expect(store.write('item-123', '--title', 'new-value')).rejects.toThrow(
+        '1Password field "--title" starts with "-": op would read it as an option',
+      )
+      expect(mockedExecFile).not.toHaveBeenCalled()
+    })
   })
 })

@@ -306,4 +306,73 @@ describe('GitHubCISecretStore', () => {
       ])
     })
   })
+  describe('an identifier cannot leave its own path segment', () => {
+    /** The path of every request made, split into segments. */
+    const requestPaths = (): string[][] => mockFetch.mock.calls.map(([url]) => {
+      const parsed = new URL(String(url))
+      expect(parsed.origin).toBe('https://api.github.com')
+      expect(parsed.search).toBe('')
+      expect(parsed.hash).toBe('')
+      return parsed.pathname.split('/').slice(1).map(decodeURIComponent)
+    })
+
+    // What a URL parser would act on: a separator, a parent directory, a query, a fragment.
+    const HOSTILE = ['other-org/other-app', '../../other-org', 'x/../../y', 'x?per_page=1', 'x#y', '%2e%2e', '..%2f..']
+
+    it.each(HOSTILE)('owner %j', async (owner) => {
+      mockFetch.mockResolvedValueOnce(okJson({ value: 'fp:1' }))
+
+      await store.getFingerprint(owner, 'my-app', 'K')
+
+      expect(requestPaths()).toEqual([['repos', owner, 'my-app', 'actions', 'variables', 'K__FINGERPRINT']])
+    })
+
+    it.each(HOSTILE)('repo %j', async (repo) => {
+      mockFetch.mockResolvedValueOnce({ ok: true, status: 204, json: async () => ({}) })
+
+      await store.upsertFingerprint('my-org', repo, 'K', 'fp:1')
+
+      expect(requestPaths()).toEqual([['repos', 'my-org', repo, 'actions', 'variables', 'K__FINGERPRINT']])
+    })
+
+    it.each(HOSTILE)('secretName %j, as a secret and as its fingerprint variable', async (secretName) => {
+      mockFetch.mockResolvedValueOnce(okJson({ key: 'base64-public-key', key_id: 'key-id-123' }))
+      mockFetch.mockResolvedValueOnce({ ok: true, status: 201, json: async () => ({}) })
+      mockFetch.mockResolvedValueOnce(okJson({ value: 'fp:1' }))
+
+      await store.upsertSecret('my-org', 'my-app', secretName, 'secret-value')
+      await store.getFingerprint('my-org', 'my-app', secretName)
+
+      expect(requestPaths()).toEqual([
+        ['repos', 'my-org', 'my-app', 'actions', 'secrets', 'public-key'],
+        ['repos', 'my-org', 'my-app', 'actions', 'secrets', secretName],
+        ['repos', 'my-org', 'my-app', 'actions', 'variables', `${secretName}__FINGERPRINT`],
+      ])
+    })
+
+    it.each(HOSTILE)('githubEnvironment %j', async (environment) => {
+      mockFetch.mockResolvedValueOnce(okJson({ name: environment }))
+      mockFetch.mockResolvedValueOnce(okJson({ value: 'fp:1' }))
+
+      await store.getFingerprint('my-org', 'my-app', 'K', environment)
+
+      expect(requestPaths()).toEqual([
+        ['repos', 'my-org', 'my-app', 'environments', environment],
+        ['repos', 'my-org', 'my-app', 'environments', environment, 'variables', 'K__FINGERPRINT'],
+      ])
+    })
+
+    it.each(['.', '..', ''])('%j, which no encoding keeps in place, is refused before any request', async (name) => {
+      await expect(store.getFingerprint(name, 'my-app', 'K')).rejects.toThrow(`GitHub owner ${JSON.stringify(name)} cannot be part of a URL path`)
+      await expect(store.upsertFingerprint('my-org', name, 'K', 'fp:1')).rejects.toThrow(`GitHub repository ${JSON.stringify(name)} cannot be part of a URL path`)
+      await expect(store.upsertSecret('my-org', 'my-app', name, 'v')).rejects.toThrow(`GitHub secret name ${JSON.stringify(name)} cannot be part of a URL path`)
+      await expect(store.upsertSecret('my-org', 'my-app', 'K', 'v', name)).rejects.toThrow(`GitHub environment ${JSON.stringify(name)} cannot be part of a URL path`)
+      expect(mockFetch).not.toHaveBeenCalled()
+    })
+
+    it('a secret name that cannot be a segment is refused before the environment is looked up', async () => {
+      await expect(store.upsertSecret('my-org', 'my-app', '..', 'v', 'production-deploy')).rejects.toThrow('GitHub secret name ".." cannot be part of a URL path')
+      expect(mockFetch).not.toHaveBeenCalled()
+    })
+  })
 })

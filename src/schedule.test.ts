@@ -47,7 +47,7 @@ describe('on a system without launchd', () => {
 
   // On macOS these would act on the real LaunchAgents: only where they refuse.
   it.runIf(process.platform !== 'darwin')('install, uninstall and status refuse with that hint', async () => {
-    await expect(installSchedule('/repo', 'production')).rejects.toThrow(unsupportedPlatformMessage())
+    await expect(installSchedule('/repo', 'production', Buffer.from('secrets: []\n'))).rejects.toThrow(unsupportedPlatformMessage())
     await expect(uninstallSchedule('/repo', 'production')).rejects.toThrow(unsupportedPlatformMessage())
     await expect(scheduleStatus('/repo', 'production')).rejects.toThrow(unsupportedPlatformMessage())
   })

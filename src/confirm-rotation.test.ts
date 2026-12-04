@@ -100,6 +100,37 @@ describe('formatRotationPlan', () => {
   it('says so when there is nothing to rotate', () => {
     expect(formatRotationPlan([], 'preview')).toEqual(['Nothing to rotate in preview.'])
   })
+
+  describe('with a pending --clear-previous', () => {
+    const webClient = secret('web-client-secret', { type: 'idp-client', oidcClientId: 'web-app', idpDatabase: 'main' })
+
+    it('ends the list with the previous client secret that will be cleared, and what that does', () => {
+      const plan = planRotation([], [webClient], 'production')
+      expect(formatRotationPlan(plan, 'production', { secretName: 'web-client-secret', clientId: 'web-app' })).toEqual([
+        'About to rotate in production:',
+        '  web-client-secret  secret (idp-client)',
+        'Then clear the previous client secret of web-app (web-client-secret): clients that still use the old value stop authenticating.',
+      ])
+    })
+
+    it('leaves the items of the list, and so the count in the question, as they are', () => {
+      const plan = planRotation([main], [webClient], 'production')
+      const lines = formatRotationPlan(plan, 'production', { secretName: 'web-client-secret', clientId: 'web-app' })
+      expect(lines.filter((l) => l.startsWith('  '))).toHaveLength(plan.length)
+      expect(lines.at(-1)).toMatch(/^Then clear the previous client secret of web-app/)
+    })
+
+    it('has no such line without one', () => {
+      const plan = planRotation([], [webClient], 'production')
+      expect(formatRotationPlan(plan, 'production').join('\n')).not.toContain('previous client secret')
+      expect(formatRotationPlan(plan, 'production', undefined).join('\n')).not.toContain('previous client secret')
+    })
+
+    it('does not promise a clear when nothing is rotated', () => {
+      expect(formatRotationPlan([], 'production', { secretName: 'web-client-secret', clientId: 'web-app' }))
+        .toEqual(['Nothing to rotate in production.'])
+    })
+  })
 })
 
 describe('confirmRotation', () => {

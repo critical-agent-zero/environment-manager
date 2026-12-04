@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { reconcileOidcClients, type SecretReader } from './reconcile-oidc.js'
+import { lookUpOidcClient, reconcileOidcClients, storedSecretMatches, type IdpClientSecret, type SecretReader } from './reconcile-oidc.js'
 import type { Adapters, RotationConfig, DatabaseProvider, IdpDatabaseWriter } from './types.js'
 
 function makeRotationConfig(overrides?: Partial<RotationConfig>): RotationConfig {
@@ -272,5 +272,84 @@ describe('reconcileOidcClients', () => {
     expect(results).toHaveLength(1)
     expect(results[0].status).toBe('error')
     expect(results[0].error).toContain('failed to get DB connection URI')
+  })
+})
+
+describe('storedSecretMatches', () => {
+  it('is true when the database holds the value 1Password has', () => {
+    expect(storedSecretMatches('current-secret', 'current-secret')).toBe(true)
+  })
+
+  it('is false for any other value', () => {
+    expect(storedSecretMatches('old-secret', 'new-secret')).toBe(false)
+    expect(storedSecretMatches('current-secret ', 'current-secret')).toBe(false)
+    expect(storedSecretMatches('CURRENT-SECRET', 'current-secret')).toBe(false)
+    expect(storedSecretMatches('', 'current-secret')).toBe(false)
+  })
+
+  it('takes the storage mode as a third argument, and plaintext is the default', () => {
+    expect(storedSecretMatches('current-secret', 'current-secret', 'plaintext')).toBe(true)
+    expect(storedSecretMatches('old-secret', 'new-secret', 'plaintext')).toBe(false)
+  })
+
+  it('refuses a storage mode it does not know, and so never calls two values equal by mistake', () => {
+    expect(() => storedSecretMatches('same', 'same', 'rot13' as never)).toThrow('unknown secret storage "rot13"')
+  })
+})
+
+describe('lookUpOidcClient', () => {
+  const config = makeRotationConfig()
+  const secret = config.secrets[0] as IdpClientSecret
+
+  function lookUp(adapters: Adapters, reader: SecretReader) {
+    return lookUpOidcClient(config, secret, 'preview', { database: adapters.database!, idpDatabase: adapters.idpDatabase! }, reader)
+  }
+
+  it('says where the client is and that the database has the value of 1Password', async () => {
+    const found = await lookUp(makeAdapters({ dbSecret: 'current-secret' }), mockReadSecret('current-secret'))
+    expect(found).toEqual({ found: true, connectionUri: 'postgres://user:pass@host/db', expectedValue: 'current-secret', inSync: true })
+  })
+
+  it('says that the database has another value', async () => {
+    const found = await lookUp(makeAdapters({ dbSecret: 'old-secret' }), mockReadSecret('new-secret'))
+    expect(found).toMatchObject({ found: true, inSync: false, expectedValue: 'new-secret' })
+  })
+
+  it('reports a client that is missing from the database, and writes nothing', async () => {
+    const adapters = makeAdapters({ dbSecret: null })
+    const found = await lookUp(adapters, mockReadSecret('secret'))
+    expect(found).toEqual({ found: false, status: 'not-found', error: 'oidc client "web-app" not found in database' })
+    expect(adapters.idpDatabase!.updateOidcClientSecret).not.toHaveBeenCalled()
+    expect(adapters.idpDatabase!.clearPreviousOidcClientSecret).not.toHaveBeenCalled()
+  })
+
+  it('reports a read of the database that fails', async () => {
+    const adapters = makeAdapters()
+    vi.mocked(adapters.idpDatabase!.readOidcClientSecret).mockRejectedValue(new Error('connection reset'))
+    const found = await lookUp(adapters, mockReadSecret('secret'))
+    expect(found).toEqual({ found: false, status: 'error', error: 'database operation failed: Error: connection reset' })
+  })
+})
+
+describe('reconcileOidcClients: a failed write', () => {
+  it('is reported as an error on that client', async () => {
+    const adapters = makeAdapters({ dbSecret: 'old-secret' })
+    vi.mocked(adapters.idpDatabase!.updateOidcClientSecret).mockRejectedValue(new Error('connection reset'))
+
+    const results = await reconcileOidcClients(makeRotationConfig(), 'preview', adapters, mockReadSecret('new-secret'))
+
+    expect(results).toEqual([{
+      clientId: 'web-app',
+      secretName: 'app-client-secret-preview',
+      status: 'error',
+      error: 'database operation failed: Error: connection reset',
+    }])
+  })
+
+  it('never clears the previous client secret', async () => {
+    const adapters = makeAdapters({ dbSecret: 'old-secret' })
+    await reconcileOidcClients(makeRotationConfig(), 'preview', adapters, mockReadSecret('new-secret'))
+    await reconcileOidcClients(makeRotationConfig(), 'preview', makeAdapters({ dbSecret: 'new-secret' }), mockReadSecret('new-secret'))
+    expect(adapters.idpDatabase!.clearPreviousOidcClientSecret).not.toHaveBeenCalled()
   })
 })

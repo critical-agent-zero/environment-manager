@@ -2,12 +2,15 @@
 
 import { Command } from 'commander'
 import { resolve } from 'node:path'
-import { loadManifest, loadRotationConfig, parseRotationConfig } from './manifest.js'
+import { loadManifest, parseRotationConfig, readRotationConfig } from './manifest.js'
 import { reconcileOidcClients, type OidcReconcileResult } from './reconcile-oidc.js'
 import { reconcileGitHubSecrets, defaultReadOpField as readOpField, type GitHubReconcileResult } from './reconcile-github.js'
 import { computeRender, writeEnvFile, type RenderResult } from './render.js'
 import { rotateDatabase, rotateSecret, rotatesSecret } from './rotate.js'
 import { confirmRotation, confirmationRefusal, formatRotationPlan, planRotation } from './confirm-rotation.js'
+import {
+  clearPreviousClientSecret, clearPreviousCommand, clearPreviousTarget, findIdpClientSecret, keptPreviousNote,
+} from './clear-previous.js'
 import { validateRotationConfig } from './config-validation.js'
 import { resolveToolEnv, type ToolCredentials } from './resolve-tool-env.js'
 import { OnePasswordSecretStore } from './adapters/onepassword.js'
@@ -56,14 +59,22 @@ function getRepoRoot(): string {
  * otherwise.
  */
 function loadValidRotationConfig(root: string, opts: { approvedOnly?: boolean } = {}): RotationConfig {
-  const config = opts.approvedOnly
-    ? parseRotationConfig(readApprovedSnapshot(root).toString('utf-8'))
-    : loadRotationConfig(root)
+  return readValidRotationConfig(root, opts).config
+}
+
+/**
+ * What `loadValidRotationConfig` does, with the bytes that were read and
+ * checked. `schedule install` copies and approves those bytes: it installs a
+ * release in between, and the file may have changed by the time that is done.
+ */
+function readValidRotationConfig(root: string, opts: { approvedOnly?: boolean } = {}): { config: RotationConfig; bytes: Buffer } {
+  const bytes = opts.approvedOnly ? readApprovedSnapshot(root) : readRotationConfig(root)
+  const config = parseRotationConfig(bytes.toString('utf-8'))
   const errors = validateRotationConfig(config)
   if (errors.length) {
     throw new Error(`config validation failed:\n${errors.map((e) => `  x ${e}`).join('\n')}`)
   }
-  return config
+  return { config, bytes }
 }
 
 /**
@@ -113,7 +124,13 @@ function printGitHubReconcile(results: GitHubReconcileResult[]): void {
   for (const line of formatGitHubReconcile(results)) console.log(line)
 }
 
-function printOidcReconcile(results: OidcReconcileResult[]): void {
+/**
+ * An update keeps the old value in `previous_client_secret`: each updated
+ * client gets one line that says so and names the command that clears it.
+ * `clearing` is the secret whose previous value this run clears next, which
+ * needs no such line.
+ */
+function printOidcReconcile(results: OidcReconcileResult[], env: string, clearing?: string): void {
   if (results.length === 0) return
   console.log('\nOIDC Client Secrets:')
   for (const r of results) {
@@ -123,6 +140,7 @@ function printOidcReconcile(results: OidcReconcileResult[]): void {
       console.log(`${label}: in sync`)
     } else if (r.status === 'updated') {
       console.log(`${label}: updated`)
+      if (r.secretName !== clearing) console.log(`    ${keptPreviousNote(env, r.secretName)}`)
     } else if (r.status === 'drift') {
       console.log(`${label}: DRIFT (db != 1password)`)
     } else {
@@ -223,7 +241,7 @@ program
     // OIDC client secrets: the database accepts both old and new secrets
     // before anything starts presenting the new one.
     const oidcResults = await reconcileOidcClients(rotationConfig, env, adapters, undefined, { dryRun: !opts.apply })
-    printOidcReconcile(oidcResults)
+    printOidcReconcile(oidcResults, env)
 
     // A GitHub target that failed fails the sync (exit 1, after the rest
     // has run), in preview and --apply alike.
@@ -269,6 +287,7 @@ program
   .option('--notify', 'Post a desktop notification with the outcome (macOS)', false)
   .description('Rotate secrets and database passwords into 1Password, then push them to GitHub and OIDC client databases (preview unless --apply)')
   .option('--skip-sync', 'Skip the automatic reconcile after rotation', false)
+  .option('--clear-previous', 'With --secret <name>, an idp-client secret: once its new value is in the database, clear the previous one, so the old value stops working. Not with --skip-sync', false)
   .action(async (env: string, opts: {
     apply: boolean
     yes: boolean
@@ -278,10 +297,13 @@ program
     due: boolean
     notify: boolean
     skipSync: boolean
+    clearPrevious: boolean
   }) => {
     const root = getRepoRoot()
+    // Set by runRotate once --clear-previous has cleared, so that a failure after it is not reported as one before it.
+    const progress = { previousCleared: false }
     try {
-      await runRotate(root, env, opts)
+      await runRotate(root, env, opts, progress)
     } catch (err) {
       if (err instanceof SnapshotNotApprovedError) {
         // Thrown before rotation.yaml is parsed: no credential was read, and nothing was started or contacted.
@@ -293,6 +315,7 @@ program
         process.exit(1)
       }
       console.error(`Rotation failed: ${describeError(err)}`)
+      if (opts.clearPrevious && !progress.previousCleared) console.error('No previous client secret was cleared.')
       // The message can quote tool output; keep it out of Notification Center.
       if (opts.notify) await notify('environment-manager', `Rotation failed in ${env}. See the log.`)
       process.exit(1)
@@ -308,7 +331,8 @@ async function runRotate(root: string, env: string, opts: {
   due: boolean
   notify: boolean
   skipSync: boolean
-}): Promise<void> {
+  clearPrevious: boolean
+}, progress: { previousCleared: boolean }): Promise<void> {
   // Throws for a rotation.yaml that is not valid, with every problem listed.
   // The LaunchAgent sets EM_SCHEDULED: its job runs in the snapshot `schedule
   // install` took, and goes no further than this line unless that copy is
@@ -324,6 +348,11 @@ async function runRotate(root: string, env: string, opts: {
   const selection = selectRotationTargets(rotationConfig, opts)
   let dbs = selection.databases
   let secrets = selection.secrets
+
+  // Throws for a --clear-previous that cannot do what it says: with
+  // --skip-sync, without --secret, or for a secret that is not an idp-client
+  // secret this run rotates in this environment.
+  const clearTarget = opts.clearPrevious ? clearPreviousTarget(rotationConfig, env, opts) : undefined
 
   if (opts.due) {
     const state = loadRotationState(root)
@@ -341,13 +370,23 @@ async function runRotate(root: string, env: string, opts: {
   }
   const nothingDue = opts.due && dbs.length === 0 && secrets.length === 0
 
+  // The previous client secret is cleared only behind a rotation of this run:
+  // with --due, a secret that is not due is not rotated, and nothing of it is cleared.
+  const pendingClear = clearTarget && secrets.includes(clearTarget) ? clearTarget : undefined
+  if (clearTarget && !pendingClear) {
+    // Said in so many words: the flag was asked for, and the run exits 0 without having done it.
+    console.log(`--clear-previous: ${clearTarget.name} is not due in ${env}, so it is not rotated and its previous client secret is not cleared. Leave out --due to rotate it now.`)
+  }
+  const clearLabel = pendingClear ? `${pendingClear.oidcClientId} (${pendingClear.name})` : ''
+
   // --apply says what it is about to rotate and, in a terminal, asks, before
   // anything below loads a credential. Where nobody can be asked it needs
   // --yes, also with nothing selected or due: EM_SCHEDULED does not replace it.
   if (opts.apply) {
     const plan = planRotation(dbs, secrets, env)
     if (!nothingDue) {
-      for (const line of formatRotationPlan(plan, env)) console.log(line)
+      const clear = pendingClear && { secretName: pendingClear.name, clientId: pendingClear.oidcClientId }
+      for (const line of formatRotationPlan(plan, env, clear)) console.log(line)
     }
     const confirmation = await confirmRotation(plan.length, env, opts)
     // A no and nobody to ask leave by the same door: nothing below runs for either.
@@ -377,6 +416,11 @@ async function runRotate(root: string, env: string, opts: {
 
   printRotation(allResults)
 
+  if (pendingClear && dryRun) {
+    console.log(`--clear-previous: with --apply, the previous client secret of ${clearLabel} is cleared once the new value is in the database.`)
+    console.log('Clients that still use the old value stop authenticating then.')
+  }
+
   if (!opts.due) {
     // Check for stale external secrets that need manual rotation
     printStalenessWarnings(checkStaleness(rotationConfig.secrets, env, root))
@@ -392,6 +436,8 @@ async function runRotate(root: string, env: string, opts: {
 
   const failed = allResults.filter((r) => r.status === 'error')
   if (failed.length) {
+    // The reconcile below is not reached, so the database keeps both values.
+    if (pendingClear && opts.apply) console.error(`The previous client secret of ${clearLabel} was not cleared.`)
     if (opts.notify) {
       await notify('environment-manager', `Rotation failed in ${env}: ${failed.map((r) => r.name).join(', ')}. See the log.`)
     }
@@ -400,13 +446,35 @@ async function runRotate(root: string, env: string, opts: {
 
   // After a successful rotation, reconcile OIDC + GitHub secrets so the OIDC
   // database and CI never drift from 1Password.
+  let clearFailure: string | undefined
   if (opts.apply && !opts.skipSync) {
     console.log('\n' + '='.repeat(60))
     console.log('Pushing rotated values to OIDC client databases and GitHub...')
     console.log('='.repeat(60) + '\n')
 
     const oidcResults = await reconcileOidcClients(rotationConfig, env, adapters)
-    printOidcReconcile(oidcResults)
+    printOidcReconcile(oidcResults, env, pendingClear?.name)
+
+    // --clear-previous: only once the database holds the new value. A client
+    // the reconcile could not update keeps both of its values.
+    if (pendingClear) {
+      const reconciled = oidcResults.find((r) => r.secretName === pendingClear.name)
+      if (reconciled?.status === 'updated' || reconciled?.status === 'ok') {
+        const cleared = await clearPreviousClientSecret(rotationConfig, env, pendingClear, adapters, undefined, { apply: true })
+        if (cleared.status === 'cleared') {
+          progress.previousCleared = true
+          console.log(`  - ${clearLabel}: previous client secret cleared; the old value no longer works\n`)
+        } else {
+          clearFailure = cleared.error ?? cleared.status
+          console.error(`  x ${clearLabel}: previous client secret NOT cleared: ${clearFailure}`)
+          console.error(`    The old value may still work. To try again: \`${clearPreviousCommand(env, pendingClear.name)}\`\n`)
+        }
+      } else {
+        clearFailure = 'the new value did not reach the database'
+        console.error(`  x ${clearLabel}: previous client secret NOT cleared: ${clearFailure}`)
+        console.error(`    The old value may still work. Run \`environment-manager sync ${env} --apply\` to write the new value, then \`${clearPreviousCommand(env, pendingClear.name)}\`\n`)
+      }
+    }
 
     if (adapters.ciSecrets) {
       // Only what this run rotated: a config change cannot widen a scheduled run's reach.
@@ -426,9 +494,63 @@ async function runRotate(root: string, env: string, opts: {
     // A scheduled run leaves a settings file in the repository alone: only an entry that names one needs the sync.
     const needsSync = process.env.EM_SCHEDULED
       && secrets.some((x) => x.type === 'op-service-account' && x.opServiceAccount?.settingsLocalPath && rotated.includes(x.name))
-    await notify('environment-manager', `Rotated in ${env}: ${rotated.join(', ')}${needsSync ? `. Run \`environment-manager sync ${env} --apply\` in the repository.` : ''}`)
+    const clearNote = !pendingClear ? ''
+      : clearFailure ? `. The previous client secret of ${pendingClear.name} was NOT cleared: see the log`
+        : `. The previous client secret of ${pendingClear.name} was cleared`
+    await notify('environment-manager', `Rotated in ${env}: ${rotated.join(', ')}${clearNote}${needsSync ? `. Run \`environment-manager sync ${env} --apply\` in the repository.` : ''}`)
   }
+
+  // The rotation itself is done and recorded; what was asked for with --clear-previous is not.
+  if (clearFailure) process.exit(1)
 }
+
+program
+  .command('clear-previous')
+  .argument('<env>', ENV_ARGUMENT)
+  .argument('<secret>', 'Name of an idp-client secret from rotation.yaml')
+  .option('--apply', 'Actually clear (default is dry-run)', false)
+  .description('Clear the previous OIDC client secret that a rotation kept in the database, so the old value stops working (preview unless --apply)')
+  .addHelpText('after', `
+A rotation moves a client's old secret to previous_client_secret, and a provider
+that checks both columns keeps accepting it. This sets that column to NULL and
+leaves client_secret alone. Clients that still use the old value stop
+authenticating, so give them the new one first.
+
+It clears only when the database holds the value 1Password has. On drift it
+clears nothing: run \`sync <env> --apply\` first. To rotate and clear in one
+step: rotate <env> --apply --secret <secret> --clear-previous`)
+  .action(async (env: string, name: string, opts: { apply: boolean }) => {
+    const root = getRepoRoot()
+    const rotationConfig = loadValidRotationConfig(root)
+    // Both throw before a credential is loaded: for an environment or a name
+    // rotation.yaml does not have, and for a secret that is not an idp-client
+    // secret of this environment.
+    assertKnownEnvironment(rotationConfig, env)
+    const secret = findIdpClientSecret(rotationConfig, env, name)
+
+    const credentials = await bootstrapEnv(rotationConfig, env)
+    const adapters = buildAdapters(credentials, { needsDb: true })
+
+    const result = await clearPreviousClientSecret(rotationConfig, env, secret, adapters, undefined, { apply: opts.apply })
+    const label = `${result.clientId} (${result.secretName})`
+    if (result.status === 'cleared') {
+      console.log(`  - ${label}: previous client secret cleared in ${env}; the old value no longer works`)
+      return
+    }
+    if (result.status === 'dry-run') {
+      console.log(`[DRY RUN] ${label}: the database holds the value 1Password has, so --apply would clear previous_client_secret in ${env}.`)
+      console.log('Clients that still use the old value stop authenticating once it is cleared.')
+      return
+    }
+    if (result.status === 'drift') {
+      console.error(`Error: ${label}: ${result.error} (drift), so the new value is not in place.`)
+      console.error(`Nothing was cleared. Run \`environment-manager sync ${env} --apply\` first, then this command again.`)
+    } else {
+      console.error(`Error: ${label}: ${result.error}`)
+      console.error('Nothing was cleared.')
+    }
+    process.exit(1)
+  })
 
 program
   .command('record')
@@ -465,9 +587,12 @@ schedule
     }
     const root = getRepoRoot()
     // The job runs `rotate <env>` once right away: refuse a config or a name it
-    // would refuse, before the config is copied or anything is installed.
-    assertKnownEnvironment(loadValidRotationConfig(root), env)
-    const result = await installSchedule(root, env, hour)
+    // would refuse, before the config is copied or anything is installed. What
+    // is copied and approved are the bytes that were checked here: the file is
+    // not read a second time.
+    const { config, bytes } = readValidRotationConfig(root)
+    assertKnownEnvironment(config, env)
+    const result = await installSchedule(root, env, bytes, hour)
     console.log(`Installed ${result.label}`)
     console.log(`  runs:  ${result.command.join(' ')}`)
     console.log(`  when:  at login, and daily at ${String(hour).padStart(2, '0')}:00`)

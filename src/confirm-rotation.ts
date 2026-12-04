@@ -39,14 +39,35 @@ export function planRotation(
   return plan
 }
 
-/** The lines `rotate --apply` prints before it asks or acts. */
-export function formatRotationPlan(plan: PlannedRotation[], env: string): string[] {
+/** The previous client secret `rotate --clear-previous` clears once the rotation is in the database. */
+export interface PendingClear {
+  /** The `idp-client` secret that is rotated. */
+  secretName: string
+  /** Its client in the provider's database. */
+  clientId: string
+}
+
+/**
+ * The lines `rotate --apply` prints before it asks or acts. With
+ * `pendingClear`, the list ends with the previous client secret that is
+ * cleared after the rotation. That is not an item of its own: it follows the
+ * rotation of a secret the list already has, so the count in the question
+ * stays the number of rotations.
+ */
+export function formatRotationPlan(plan: PlannedRotation[], env: string, pendingClear?: PendingClear): string[] {
   if (plan.length === 0) return [`Nothing to rotate in ${env}.`]
   const width = Math.max(...plan.map((item) => item.name.length))
-  return [
+  const lines = [
     `About to rotate in ${env}:`,
     ...plan.map((item) => `  ${item.name.padEnd(width)}  ${item.detail}`),
   ]
+  if (pendingClear) {
+    lines.push(
+      `Then clear the previous client secret of ${pendingClear.clientId} (${pendingClear.secretName}): `
+      + 'clients that still use the old value stop authenticating.',
+    )
+  }
+  return lines
 }
 
 /** How `rotate --apply` finds out whether it can ask, and asks. Tests pass their own. */

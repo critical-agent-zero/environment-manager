@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { loadManifest, loadRotationConfig } from './manifest.js'
+import { loadManifest, loadRotationConfig, readRotationConfig } from './manifest.js'
 
 vi.mock('node:fs', () => ({
   readFileSync: vi.fn(),
@@ -92,6 +92,32 @@ secrets:
     expect(() => loadRotationConfig('/root')).toThrow(
       '.environment-manager/rotation.yaml must be a mapping with the keys vault, toolEnv, databases and secrets',
     )
+  })
+})
+
+describe('readRotationConfig', () => {
+  it('returns the bytes of .environment-manager/rotation.yaml as they are, from one read', () => {
+    // A byte order mark, a CRLF line end and a byte that is not UTF-8: nothing is decoded or rewritten.
+    const bytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('secrets: []\r\n# caf'), Buffer.from([0xe9, 0x0a])])
+    mockedReadFile.mockClear()
+    mockedReadFile.mockReturnValue(bytes)
+
+    expect(readRotationConfig('/root').equals(bytes)).toBe(true)
+    expect(mockedReadFile).toHaveBeenCalledTimes(1)
+    expect(mockedReadFile).toHaveBeenCalledWith('/root/.environment-manager/rotation.yaml')
+  })
+
+  it('is what loadRotationConfig parses', () => {
+    mockedReadFile.mockReturnValue(Buffer.from('secrets:\n  - name: session-secret\n'))
+    expect(loadRotationConfig('/root').secrets).toEqual([{ name: 'session-secret' }])
+  })
+
+  it('says where the file should be when it is not there', () => {
+    mockedReadFile.mockImplementation(() => {
+      throw Object.assign(new Error('no such file'), { code: 'ENOENT' })
+    })
+    expect(() => readRotationConfig('/root')).toThrow('No .environment-manager/rotation.yaml in /root. Run from the repository root')
+    mockedReadFile.mockReset()
   })
 })
 

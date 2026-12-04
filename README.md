@@ -155,7 +155,7 @@ About to rotate in production:
 Rotate 2 item(s) in production? [y/N]
 ```
 
-Only `y` or `Y` goes ahead. Any other answer, `yes` and Enter alone included, rotates nothing and exits 1, and so do Ctrl-C and Ctrl-D. The list has every [database](#neon-databases) that would get a new password, with its branch, and every secret that would get a new value; what the rotation skips is not in it. The list and the question come before any credential is read, so a "no" contacts none of 1Password, Neon or GitHub.
+Only `y` or `Y` goes ahead. Any other answer, `yes` and Enter alone included, rotates nothing and exits 1, and so do Ctrl-C and Ctrl-D. The list has every [database](#neon-databases) that would get a new password, with its branch, and every secret that would get a new value; what the rotation skips is not in it. With [`--clear-previous`](#rotating-after-a-leak) it ends with the previous OIDC client secret that will be cleared. The list and the question come before any credential is read, so a "no" contacts none of 1Password, Neon or GitHub.
 
 `--yes` skips the question. It is required when the command is not run from a terminal, such as from cron, CI, a script or a pipe, where nobody can be asked: without it, `rotate --apply` prints the list, rotates nothing and exits 1. That holds with nothing selected or nothing due as well, so a scheduled command that lacks `--yes` fails on its first run and not on the first day something is due. A preview needs no `--yes`, and `sync --apply`, which only copies what 1Password holds, does not ask.
 
@@ -184,7 +184,7 @@ The agent does not run from your repository. `install` copies two things into `~
 - this release of the package, downloaded from the public npm registry and checked against the registry's integrity hash, with no install scripts;
 - your `rotation.yaml` as it is now.
 
-The agent uses only those copies, so pulling a commit or checking out a branch never changes what it does, and it works even when the repository is in a folder macOS keeps background jobs out of, such as `~/Documents`. After you change `rotation.yaml` or upgrade the package, run `schedule install` again. `install` refuses a `rotation.yaml` that is [not valid](#rules-for-rotationyaml) before it copies it.
+The agent uses only those copies, so pulling a commit or checking out a branch never changes what it does, and it works even when the repository is in a folder macOS keeps background jobs out of, such as `~/Documents`. After you change `rotation.yaml` or upgrade the package, run `schedule install` again. `install` refuses a `rotation.yaml` that is [not valid](#rules-for-rotationyaml) before it copies it. It reads the file once, so the copy is the file as it was checked, also when the file changes while the release is downloaded.
 
 Running `install` is how you approve a `rotation.yaml` for the agent. `install` records the SHA-256 of the copy it took in `approved.json`, beside the copy. On every run the agent reads its copy once and compares the bytes it read with that hash before it uses them. If the copy has changed since `install`, or `approved.json` is missing or cannot be read, the run rotates nothing, starts neither `op` nor `gh`, contacts nothing and exits 1. Its notification and the log tell you to run `schedule install` again, which takes a new copy from the repository and approves that.
 
@@ -218,7 +218,7 @@ The tool refuses a `rotation.yaml` whose values cannot be what they claim to be;
 
 ## Rules for rotation.yaml
 
-`sync`, `verify`, `rotate`, `record`, `schedule install` and `schedule status` check `rotation.yaml` before they do anything else. A file that breaks a rule is refused: the command lists every problem, naming the entry and the key, and exits 1 before it calls 1Password, GitHub or Neon, and before it writes a file.
+`sync`, `verify`, `rotate`, `clear-previous`, `record`, `schedule install` and `schedule status` check `rotation.yaml` before they do anything else. A file that breaks a rule is refused: the command lists every problem, naming the entry and the key, and exits 1 before it calls 1Password, GitHub or Neon, and before it writes a file.
 
 ```
 Rotation failed: config validation failed:
@@ -277,7 +277,7 @@ For `render`, the name (`production` above) picks the manifest file, `production
 - a **secret** belongs to the environments in its `environments` list;
 - a **database** belongs to the environments it has a Neon branch for; see [Neon databases](#neon-databases).
 
-`production` and `preview` always exist. Another name exists once a secret lists it or a database has a branch for it. `sync`, `verify`, `rotate`, `record` and `schedule install` refuse any other name: they list the names there are and exit 1 before they read a credential, so a mistyped `rotate prod --apply` changes nothing.
+`production` and `preview` always exist. Another name exists once a secret lists it or a database has a branch for it. `sync`, `verify`, `rotate`, `clear-previous`, `record` and `schedule install` refuse any other name: they list the names there are and exit 1 before they read a credential, so a mistyped `rotate prod --apply` changes nothing.
 
 ```
 Rotation failed: "prod" is not an environment in rotation.yaml (environments: production, preview, staging). To add one, list it in a secret's `environments` or give a database a branch for it under `neon.branches`.
@@ -291,7 +291,7 @@ For `rotation.yaml` entries, the `preview` environment reads and writes the 1Pas
 
 ## Credentials the tool itself needs
 
-`toolEnv` in `rotation.yaml` loads credentials for the tool from 1Password before `sync`, `rotate` or `verify` runs. Every value must be an `op://` reference:
+`toolEnv` in `rotation.yaml` loads credentials for the tool from 1Password before `sync`, `rotate`, `clear-previous` or `verify` runs. Every value must be an `op://` reference:
 
 ```yaml
 toolEnv:
@@ -303,7 +303,7 @@ It accepts these two names and no other:
 
 | name | what the tool uses it for |
 | --- | --- |
-| `NEON_API_KEY` | The Neon API. `rotate` and `sync` need it when `rotation.yaml` has a database or an `idp-client` secret; see [Neon databases](#neon-databases). |
+| `NEON_API_KEY` | The Neon API. `rotate` and `sync` need it when `rotation.yaml` has a database or an `idp-client` secret, and `clear-previous` always; see [Neon databases](#neon-databases). |
 | `GITHUB_TOKEN` | The GitHub API, for Actions secrets and their fingerprint variables. Optional: with no `GITHUB_TOKEN` here or in the environment, your `gh` CLI login is used. |
 
 - **Any other name is refused.** `rotation.yaml` then fails its [check](#rules-for-rotationyaml), and the message lists the accepted names:
@@ -379,7 +379,28 @@ If you run your own OIDC provider, the `idp-client` type keeps a client's secret
     environments: [production]
 ```
 
-When the secret changes, the old value moves to `previous_client_secret`, so a provider that checks both columns keeps accepting it while clients update. The tool does not clear that column; the old secret stays valid until the next rotation.
+When the secret changes, the old value moves to `previous_client_secret`, so a provider that checks both columns keeps accepting it while clients update. `rotate --apply` and `sync --apply` say so under each client they update, and name the command that clears it:
+
+```
+OIDC Client Secrets:
+  + web-app (web-client-secret): updated
+    The old value was kept as previous_client_secret: a provider that checks both columns still accepts it. To clear it: environment-manager clear-previous production web-client-secret --apply
+```
+
+Nothing clears that column unless you ask for it: the old secret stays valid until the next rotation replaces it, or until you clear it.
+
+```sh
+npx environment-manager clear-previous production web-client-secret          # preview
+npx environment-manager clear-previous production web-client-secret --apply  # clear
+```
+
+`clear-previous <env> <secret>` sets `previous_client_secret` of that one client to `NULL` and leaves `client_secret` as it is. It finds the database branch and the 1Password field the way `sync` does, and needs `NEON_API_KEY` like `sync`. It changes nothing in 1Password, and does not restart the secret's `rotationIntervalDays` clock.
+
+- **It clears only when the database holds the value 1Password has.** When the two differ, the new value is not in place yet: the command clears nothing, exits 1 and tells you to run `sync <env> --apply` first.
+- **It exits 1, having cleared nothing,** for a name `rotation.yaml` does not define, for a secret that is not `idp-client` or does not list the environment, and for a client that is missing from the database. All but the last are refused before any credential is read.
+- **It does not ask.** The preview is the check: it reads the database and 1Password, says what `--apply` would clear, and writes nothing. `--apply` clears at once, in a terminal or not.
+- **The column must allow `NULL`.** If `previous_client_secret` is declared `NOT NULL`, the database refuses the statement, and the command reports that and exits 1.
+- **Clients that still use the old value stop authenticating** once it is cleared; see [Rotating after a leak](#rotating-after-a-leak), which also has the one-step form, `rotate --clear-previous`.
 
 ## 1Password service account tokens
 
@@ -550,6 +571,35 @@ secrets:
 - **The value** is read from the entry's `field` exactly as written, in every environment: `_preview` is not appended for these mappings.
 - **The file** is rewritten only when a value changed, and is then set to mode `0600`; see [Security notes](#security-notes). The rest of the file is kept.
 
+## Rotating after a leak
+
+A routine rotation lets what it replaces go on working for a while, so that nothing breaks before it has the new value. After a leak that is the part to undo: whoever holds the old value can go on using it until it is cut off.
+
+**An OIDC client secret.** A rotation of an [`idp-client`](#oidc-client-secrets) secret keeps the old value in `previous_client_secret`. With a provider that checks both columns, someone who holds the leaked value can keep authenticating as that client until the column is cleared. Rotate and clear in one step:
+
+```sh
+npx environment-manager rotate production --apply --secret web-client-secret --clear-previous
+```
+
+The list that `rotate --apply` shows before it [asks](#rotate-secrets) ends with the pending clear:
+
+```
+About to rotate in production:
+  web-client-secret  secret (idp-client)
+Then clear the previous client secret of web-app (web-client-secret): clients that still use the old value stop authenticating.
+Rotate 1 item(s) in production? [y/N]
+```
+
+- **Clients that still use the old value stop authenticating once it is cleared.** After a routine rotation they would have gone on working until the next one. Now each fails until it has the new secret: render its `.env` again and restart it right after the command. The GitHub secrets the entry lists are pushed by the same command.
+- **The order** is the new value to 1Password, the new value to the database, then the clear. The previous value is cleared only after the database is read back with the new one in it.
+- **When something fails, nothing is cleared.** If the rotation fails, the command stops before it touches the database. If the database could not be given the new value, or refuses the clear, the command says that the previous client secret was not cleared, prints the commands that finish the job, and exits 1.
+- **`--clear-previous` needs `--secret`**, naming one `idp-client` secret of that environment, and clears that client only. It is refused, before anything is rotated, without `--secret`, for a secret of another type, for one with `skipRotation`, and with `--skip-sync`, which leaves out the write to the database that the clear waits for. With `--due`, a secret that is not due is neither rotated nor cleared, and the command says so.
+- **A preview** (without `--apply`) names what `--apply` would clear, and reads and writes nothing in the database.
+
+If the secret has been rotated already, do not rotate it again. `npx environment-manager clear-previous production web-client-secret --apply` drops the old value and keeps the current one, so there is no second new value to hand out; see [OIDC client secrets](#oidc-client-secrets).
+
+For a 1Password service account token, a rotation does not end the old account either: see **Old service accounts** under [Security notes](#security-notes).
+
 ## Security notes
 
 - **Fingerprints.** `verify` relies on truncated SHA-256 fingerprints stored as GitHub repository variables. They do not reveal long random secrets, but they would let someone with read access confirm a guess at a short or predictable one.
@@ -563,7 +613,7 @@ secrets:
   The tool does not check that these files are ignored by git. Add your `.env` files and the settings file to `.gitignore` before the first write.
 - **Writing to 1Password.** The tool writes new values with `op item edit`, which takes them as command-line arguments. While that command runs, other users on the same machine can see the value in the process list. Run rotations on a machine you do not share.
 - **Old service accounts.** Rotating an `op-service-account` secret creates a new service account and leaves the old one valid until it expires. The 1Password CLI cannot delete service accounts; revoke old ones on 1Password.com.
-- **OIDC clients.** The previous client secret stays valid until the next rotation.
+- **OIDC clients.** With a provider that checks both columns, the previous client secret stays valid until the next rotation, or until you clear it with `clear-previous` or `rotate --clear-previous`; see [Rotating after a leak](#rotating-after-a-leak).
 
 To report a security problem that is not listed here, do not open a public issue: follow the [security policy](https://github.com/critical-labs/environment-manager/blob/main/SECURITY.md).
 
@@ -574,7 +624,8 @@ To report a security problem that is not listed here, do not open a public issue
 | `render <name>` | Writes a `.env` file from `<name>.manifest.yaml`. |
 | `verify <env>` | Compares GitHub Actions secrets with 1Password. |
 | `sync <env>` | Pushes 1Password values to GitHub, OIDC databases, and Claude Code (MCP servers and a service account's settings file). Preview unless `--apply`. |
-| `rotate <env>` | Rotates secrets and databases. Preview unless `--apply`, which lists what it will rotate and asks first; `--yes` skips the question and is required away from a terminal. |
+| `rotate <env>` | Rotates secrets and databases. Preview unless `--apply`, which lists what it will rotate and asks first; `--yes` skips the question and is required away from a terminal. With `--secret <name> --clear-previous`, also clears the previous value of that OIDC client secret. |
+| `clear-previous <env> <secret>` | Clears the previous OIDC client secret that a rotation kept in the database, so the old value stops working. Preview unless `--apply`. |
 | `record <env> <name>` | Records a rotation you did by hand. |
 | `schedule install\|status\|uninstall <env>` | Manages scheduled rotation on macOS. |
 

@@ -9,9 +9,10 @@ function configPath(repoRoot: string, filename: string): string {
   return resolve(repoRoot, CONFIG_DIR, filename)
 }
 
-function readConfig(repoRoot: string, filename: string, hint: string): string {
+/** `read` says how the file is wanted: as text, or as the bytes it has. */
+function readConfig<T>(repoRoot: string, filename: string, hint: string, read: (path: string) => T): T {
   try {
-    return readFileSync(configPath(repoRoot, filename), 'utf-8')
+    return read(configPath(repoRoot, filename))
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       throw new Error(`No ${CONFIG_DIR}/${filename} in ${resolve(repoRoot)}. ${hint}`)
@@ -30,7 +31,7 @@ function resolveManifestValues(raw: Record<string, ManifestValue>): Record<strin
 }
 
 export function loadManifest(repoRoot: string, env: string): Manifest {
-  const raw = readConfig(repoRoot, `${env}.manifest.yaml`, 'Run from the repository root, and check the manifest name.')
+  const raw = readConfig(repoRoot, `${env}.manifest.yaml`, 'Run from the repository root, and check the manifest name.', (path) => readFileSync(path, 'utf-8'))
   const parsed = parseYaml(raw) ?? {}
   const rawShared = (parsed.shared ?? {}) as Record<string, ManifestValue>
   const rawProjects = (parsed.projects ?? {}) as Record<string, Record<string, ManifestValue>>
@@ -47,7 +48,19 @@ export function loadManifest(repoRoot: string, env: string): Manifest {
 }
 
 export function loadRotationConfig(repoRoot: string): RotationConfig {
-  return parseRotationConfig(readConfig(repoRoot, 'rotation.yaml', 'Run from the repository root; sync, verify, rotate, record and schedule need it.'))
+  return parseRotationConfig(readRotationConfig(repoRoot).toString('utf-8'))
+}
+
+/**
+ * The bytes of the repository's rotation.yaml, in one read. A command parses
+ * and checks these; `schedule install` then copies and approves the same
+ * bytes, and not a later state of the file.
+ */
+export function readRotationConfig(repoRoot: string): Buffer {
+  return readConfig(
+    repoRoot, 'rotation.yaml', 'Run from the repository root; sync, verify, rotate, clear-previous, record and schedule need it.',
+    (path) => readFileSync(path),
+  )
 }
 
 /**

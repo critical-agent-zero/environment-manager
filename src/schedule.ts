@@ -285,7 +285,12 @@ export interface InstallResult {
   command: string[]
 }
 
-export async function installSchedule(repoRoot: string, env: string, hour = 10): Promise<InstallResult> {
+/**
+ * `config` is the repository's rotation.yaml as the caller read and validated
+ * it. The snapshot is taken from these bytes: the release is installed first,
+ * which can take a while, and the file is not read again after it.
+ */
+export async function installSchedule(repoRoot: string, env: string, config: Buffer, hour = 10): Promise<InstallResult> {
   assertMacOS()
   const label = scheduleLabel(repoRoot, env)
   const { plist, log } = paths(label)
@@ -302,7 +307,7 @@ export async function installSchedule(repoRoot: string, env: string, hour = 10):
   dirs.push('/usr/bin', '/bin', '/usr/sbin', '/sbin')
 
   const cli = await installRuntime(data, packageVersion())
-  const configDir = snapshotConfig(repoRoot, data)
+  const configDir = snapshotConfig(repoRoot, data, config)
   // Carry existing history (including a pre-0.3.0 in-repo file) into the data directory.
   saveRotationState(repoRoot, loadRotationState(repoRoot))
 

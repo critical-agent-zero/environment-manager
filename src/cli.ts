@@ -8,7 +8,7 @@ import { reconcileGitHubSecrets, defaultReadOpField as readOpField, type GitHubR
 import { computeRender, writeEnvFile, type RenderResult } from './render.js'
 import { rotateDatabase, rotateSecret } from './rotate.js'
 import { validateRotationConfig } from './config-validation.js'
-import { resolveToolEnv } from './resolve-tool-env.js'
+import { resolveToolEnv, type ToolCredentials } from './resolve-tool-env.js'
 import { OnePasswordSecretStore } from './adapters/onepassword.js'
 import { NeonDatabaseProvider } from './adapters/neon.js'
 import { PostgresIdpDatabaseWriter } from './adapters/idp-postgres.js'
@@ -41,16 +41,6 @@ function getRepoRoot(): string {
   return resolve(process.cwd())
 }
 
-function requireEnv(key: string): string {
-  // biome-ignore lint/nursery/noProcessEnv: CLI entry point reads env vars directly
-  const v = process.env[key]
-  if (!v) {
-    console.error(`Error: ${key} environment variable is required`)
-    process.exit(1)
-  }
-  return v
-}
-
 /**
  * Loads rotation.yaml and throws, listing every problem, unless it is valid.
  * This is the only place a command reads the file: none acts on a config that
@@ -67,13 +57,16 @@ function loadValidRotationConfig(root: string): RotationConfig {
 }
 
 /**
- * Checks the environment name, then loads the tool's own credentials.
+ * Checks the environment name, then loads the tool's own credentials:
+ * NEON_API_KEY and GITHUB_TOKEN, from the environment or else from `toolEnv`.
  * `config` comes from `loadValidRotationConfig`, so a config or a name that
- * is refused costs no 1Password call.
+ * is refused costs no 1Password call. The credentials are returned for
+ * `buildAdapters` and are not put in `process.env`, so no program a command
+ * starts inherits them.
  */
-async function bootstrapEnv(config: RotationConfig, env: string): Promise<void> {
+async function bootstrapEnv(config: RotationConfig, env: string): Promise<ToolCredentials> {
   assertKnownEnvironment(config, env)
-  await resolveToolEnv(config.toolEnv, new OnePasswordSecretStore())
+  return resolveToolEnv(config.toolEnv, new OnePasswordSecretStore())
 }
 
 /** Neon is only needed for database rotation and OIDC client reconciliation. */
@@ -81,15 +74,21 @@ function usesNeon(config: RotationConfig): boolean {
   return config.databases.length > 0 || config.secrets.some((s) => s.type === 'idp-client')
 }
 
-function buildAdapters(opts: { needsDb?: boolean; needsGithub?: boolean } = {}): Adapters {
+/** `credentials` come from `bootstrapEnv`: this reads neither credential from the environment itself. */
+function buildAdapters(credentials: ToolCredentials, opts: { needsDb?: boolean; needsGithub?: boolean } = {}): Adapters {
   const adapters: Adapters = {
     secrets: new OnePasswordSecretStore(),
   }
   if (opts.needsDb) {
-    adapters.database = new NeonDatabaseProvider(requireEnv('NEON_API_KEY'))
+    if (!credentials.NEON_API_KEY) {
+      console.error('Error: NEON_API_KEY is required: set it in the environment, or give it an op:// reference under `toolEnv` in rotation.yaml')
+      process.exit(1)
+    }
+    adapters.database = new NeonDatabaseProvider(credentials.NEON_API_KEY)
     adapters.idpDatabase = new PostgresIdpDatabaseWriter()
   }
-  const githubToken = opts.needsGithub ? resolveGitHubToken() : undefined
+  // With no GITHUB_TOKEN from the environment or `toolEnv`, the `gh` login is used.
+  const githubToken = opts.needsGithub ? resolveGitHubToken(credentials) : undefined
   if (githubToken) {
     adapters.ciSecrets = new GitHubCISecretStore(githubToken)
   }
@@ -208,8 +207,8 @@ program
   .action(async (env: string, opts: { apply: boolean }) => {
     const root = getRepoRoot()
     const rotationConfig = loadValidRotationConfig(root)
-    await bootstrapEnv(rotationConfig, env)
-    const adapters = buildAdapters({ needsDb: usesNeon(rotationConfig), needsGithub: true })
+    const credentials = await bootstrapEnv(rotationConfig, env)
+    const adapters = buildAdapters(credentials, { needsDb: usesNeon(rotationConfig), needsGithub: true })
 
     // OIDC client secrets: the database accepts both old and new secrets
     // before anything starts presenting the new one.
@@ -320,8 +319,8 @@ async function runRotate(root: string, env: string, opts: {
     console.log(`${new Date().toISOString()} due in ${env}: ${[...dbs, ...secrets].map((i) => i.name).join(', ')}`)
   }
 
-  await bootstrapEnv(rotationConfig, env)
-  const adapters = buildAdapters({ needsDb: usesNeon(rotationConfig), needsGithub: true })
+  const credentials = await bootstrapEnv(rotationConfig, env)
+  const adapters = buildAdapters(credentials, { needsDb: usesNeon(rotationConfig), needsGithub: true })
 
   const dryRun = !opts.apply
   const allResults: RotationOutcome[] = []
@@ -481,8 +480,8 @@ program
   .action(async (env: string) => {
     const root = getRepoRoot()
     const rotationConfig = loadValidRotationConfig(root)
-    await bootstrapEnv(rotationConfig, env)
-    const adapters = buildAdapters({ needsGithub: true })
+    const credentials = await bootstrapEnv(rotationConfig, env)
+    const adapters = buildAdapters(credentials, { needsGithub: true })
 
     if (!adapters.ciSecrets) {
       console.error('Error: a GitHub token is required for verify: set GITHUB_TOKEN or log in with `gh auth login`')

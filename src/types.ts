@@ -143,6 +143,11 @@ export interface SecretRotationConfig {
 export interface RotationConfig {
   /** 1Password vault holding the items below; OP_VAULT in the environment wins. */
   vault?: string
+  /**
+   * op:// references for the credentials the tool itself needs. Only
+   * NEON_API_KEY and GITHUB_TOKEN are accepted; the same variable in the
+   * environment wins.
+   */
   toolEnv?: Record<string, string>
   databases: DatabaseRotationConfig[]
   secrets: SecretRotationConfig[]

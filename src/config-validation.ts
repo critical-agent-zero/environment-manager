@@ -1,6 +1,7 @@
 import { posix, win32 } from 'node:path'
 import { isMapping, neonBranchId, neonBranches } from './environments.js'
 import { resolveOpField } from './op-field.js'
+import { toolEnvNameProblem } from './resolve-tool-env.js'
 import type { DatabaseRotationConfig, RotationConfig } from './types.js'
 
 function list(items: string[]): string {
@@ -338,7 +339,10 @@ function entries(
  * Validates a rotation config before a command acts on it. Returns an array
  * of error strings (empty = valid); each names the entry and the key.
  *
- * - `toolEnv`: each value must be an op:// reference with at least
+ * - `toolEnv`: only the credentials the tool itself reads can be named,
+ *   NEON_API_KEY and GITHUB_TOKEN. Any other name would let a config change
+ *   set a variable that the tool or a program it starts reads for another
+ *   purpose. Each value must be an op:// reference with at least
  *   vault/item/field. A literal value would let a config change supply its
  *   own credentials, such as a GitHub token for someone else's account.
  * - Shape: `databases` and `secrets` are lists of mappings with the keys the
@@ -358,6 +362,12 @@ export function validateRotationConfig(config: RotationConfig): string[] {
     errors.push('toolEnv must be a mapping from variable name to op:// reference')
   } else if (isMapping(toolEnv)) {
     for (const [key, value] of Object.entries(toolEnv)) {
+      // A name that is refused is reported once: its value does not matter.
+      const nameProblem = toolEnvNameProblem(key)
+      if (nameProblem) {
+        errors.push(nameProblem)
+        continue
+      }
       if (value === undefined || value === null || value === '') {
         errors.push(`toolEnv "${key}" has an empty value`)
         continue

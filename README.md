@@ -81,7 +81,7 @@ npx environment-manager sync production --apply  # write
 
 GitHub does not let anyone read a secret back, so when `sync` writes a secret it also stores a short fingerprint of the value in a repository variable named `<SECRET>__FINGERPRINT`. `verify` compares those fingerprints. A fingerprint is a truncated SHA-256 hash: it does not reveal a long random secret, but anyone who can read the repository's variables could guess a short or predictable one. Only sync secrets that are long and random.
 
-GitHub access uses `GITHUB_TOKEN` if it is set, and otherwise your `gh` CLI login.
+GitHub access uses `GITHUB_TOKEN` if it is set, in the environment or under [`toolEnv`](#credentials-the-tool-itself-needs), and otherwise your `gh` CLI login.
 
 ### Environment secrets
 
@@ -254,18 +254,38 @@ For `rotation.yaml` entries, the `preview` environment reads and writes the 1Pas
 
 ## Credentials the tool itself needs
 
-`toolEnv` in `rotation.yaml` loads credentials for the tool from 1Password before a command runs. Every value must be an `op://` reference:
+`toolEnv` in `rotation.yaml` loads credentials for the tool from 1Password before `sync`, `rotate` or `verify` runs. Every value must be an `op://` reference:
 
 ```yaml
 toolEnv:
   NEON_API_KEY: "op://My Vault/Neon/credential"
+  GITHUB_TOKEN: "op://My Vault/GitHub token/credential"
 ```
+
+It accepts these two names and no other:
+
+| name | what the tool uses it for |
+| --- | --- |
+| `NEON_API_KEY` | The Neon API. `rotate` and `sync` need it when `rotation.yaml` has a database or an `idp-client` secret; see [Neon databases](#neon-databases). |
+| `GITHUB_TOKEN` | The GitHub API, for Actions secrets and their fingerprint variables. Optional: with no `GITHUB_TOKEN` here or in the environment, your `gh` CLI login is used. |
+
+- **Any other name is refused.** `rotation.yaml` then fails its [check](#rules-for-rotationyaml), and the message lists the accepted names:
+
+  ```
+  Error: config validation failed:
+    x toolEnv "PGSSLMODE": toolEnv accepts only NEON_API_KEY and GITHUB_TOKEN
+  ```
+
+  `toolEnv` is not a way to set other environment variables, for the tool or for the programs it starts. Set those in the environment the command runs in. For `OP_VAULT`, use the `vault` key.
+- **The environment wins.** When `NEON_API_KEY` or `GITHUB_TOKEN` is already set in the environment, that value is used and its `toolEnv` reference is not read from 1Password. A variable that is set but empty counts as not set.
+- **The values stay inside the tool.** They go to the Neon and GitHub requests only. They are not added to the tool's environment, so `op`, `gh` and any other program a command starts do not receive them.
+- **The scheduled job does not have your shell's environment.** The [LaunchAgent](#scheduled-rotation-on-macos) is not started from your shell, so a variable you export there does not reach it. It takes `NEON_API_KEY` from `toolEnv`, and its GitHub access from `toolEnv` or your `gh` login.
 
 The `vault` setting is used when a command looks up an item by ID. The `OP_VAULT` environment variable overrides it.
 
 ## Neon databases
 
-`rotate` can reset a [Neon](https://neon.tech) role's password and store the new connection string in 1Password. It needs `NEON_API_KEY`.
+`rotate` can reset a [Neon](https://neon.tech) role's password and store the new connection string in 1Password. It needs `NEON_API_KEY`, from the environment or from [`toolEnv`](#credentials-the-tool-itself-needs).
 
 ```yaml
 databases:

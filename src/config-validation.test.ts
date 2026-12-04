@@ -46,6 +46,57 @@ describe('validateRotationConfig — toolEnv', () => {
     const errors = validateRotationConfig({ toolEnv: { GITHUB_TOKEN: 'ghp_attacker' }, databases: [], secrets: [] })
     expect(errors).toEqual(['toolEnv "GITHUB_TOKEN" must be an op:// reference, not a literal value'])
   })
+
+  describe('names', () => {
+    const ACCEPTED = 'toolEnv accepts only NEON_API_KEY and GITHUB_TOKEN'
+    const withToolEnv = (toolEnv: Record<string, unknown>): string[] =>
+      validateRotationConfig({ toolEnv, databases: [], secrets: [] } as never)
+
+    it('accepts each of the two credentials the tool reads, alone', () => {
+      expect(withToolEnv({ NEON_API_KEY: 'op://My Vault/Neon/credential' })).toEqual([])
+      expect(withToolEnv({ GITHUB_TOKEN: 'op://My Vault/GitHub/token' })).toEqual([])
+    })
+
+    it('refuses any other name, and names the accepted ones', () => {
+      expect(withToolEnv({ PGSSLMODE: 'op://My Vault/Database/sslmode' })).toEqual([`toolEnv "PGSSLMODE": ${ACCEPTED}`])
+    })
+
+    it.each(['EM_STATE_FILE', 'EM_SCHEDULED', 'EM_DATA_HOME', 'OP_SERVICE_ACCOUNT_TOKEN', 'PATH', 'NODE_OPTIONS'])(
+      'refuses %s, which the tool or a program it starts reads for another purpose',
+      (name) => {
+        expect(withToolEnv({ [name]: 'op://My Vault/item/field' })).toEqual([`toolEnv "${name}": ${ACCEPTED}`])
+      },
+    )
+
+    it('points OP_VAULT to the `vault` key', () => {
+      expect(withToolEnv({ OP_VAULT: 'op://My Vault/item/field' })).toEqual([
+        `toolEnv "OP_VAULT": ${ACCEPTED}; name the 1Password vault with the \`vault\` key`,
+      ])
+    })
+
+    it('compares names exactly', () => {
+      expect(withToolEnv({ neon_api_key: 'op://My Vault/Neon/credential' })).toEqual([`toolEnv "neon_api_key": ${ACCEPTED}`])
+      expect(withToolEnv({ ' GITHUB_TOKEN': 'op://My Vault/GitHub/token' })).toEqual([`toolEnv " GITHUB_TOKEN": ${ACCEPTED}`])
+    })
+
+    it('reports a refused name once, whatever its value', () => {
+      expect(withToolEnv({ PGHOST: 'db.example.test' })).toEqual([`toolEnv "PGHOST": ${ACCEPTED}`])
+      expect(withToolEnv({ PGHOST: '' })).toEqual([`toolEnv "PGHOST": ${ACCEPTED}`])
+      expect(withToolEnv({ PGHOST: null })).toEqual([`toolEnv "PGHOST": ${ACCEPTED}`])
+    })
+
+    it('reports every refused name, and still checks the values of the accepted ones', () => {
+      expect(withToolEnv({ NEON_API_KEY: 'literal', PGHOST: 'op://My Vault/item/field', GITHUB_TOKEN: 'op://My Vault/GitHub/token', PGUSER: 'x' })).toEqual([
+        'toolEnv "NEON_API_KEY" must be an op:// reference, not a literal value',
+        `toolEnv "PGHOST": ${ACCEPTED}`,
+        `toolEnv "PGUSER": ${ACCEPTED}`,
+      ])
+    })
+
+    it('quotes the name, so a control character in it stays out of the terminal', () => {
+      expect(withToolEnv({ 'A\u001b[2JB': 'op://My Vault/item/field' })).toEqual([`toolEnv "A\\u001b[2JB": ${ACCEPTED}`])
+    })
+  })
 })
 
 describe('validateRotationConfig — GitHub targets', () => {

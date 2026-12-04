@@ -1,8 +1,9 @@
 /**
  * Resolve the 1Password field label for a secret in a given environment.
  *
- * Convention: production uses the base field name; preview appends `_preview`.
- * A configured field may already end in `_preview`, so guard against doubling it.
+ * Convention: preview appends `_preview`; production and every other
+ * environment use the base field name. A configured field may already end in
+ * `_preview`, so guard against doubling it.
  */
 export function resolveOpField(field: string, env: string): string {
   if (env === 'preview' && !field.endsWith('_preview')) {

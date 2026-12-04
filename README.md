@@ -144,7 +144,7 @@ npx environment-manager rotate production --apply                          # rot
 npx environment-manager rotate production --apply --secret session-secret  # rotate only that secret
 ```
 
-`--secret <name>` and `--service <name>` select only what they name: `--secret` rotates that secret and no [database](#neon-databases), `--service` that database and no secret, and the two together exactly those two. Without either, `rotate` selects every secret and every database; `--mode secrets` or `--mode db` keeps it to one kind. A name that `rotation.yaml` does not define is an error, and nothing is rotated.
+`--secret <name>` and `--service <name>` select only what they name: `--secret` rotates that secret and no [database](#neon-databases), `--service` that database and no secret, and the two together exactly those two. Without either, `rotate` selects every secret and every database; `--mode secrets` or `--mode db` keeps it to one kind. A name that `rotation.yaml` does not define is an error, and nothing is rotated. Of what is selected, a secret is rotated only if it lists the [environment](#environments), and a database only if it has a branch for it.
 
 A rotation writes the new value to 1Password first, then pushes the secrets it rotated to GitHub and updates any OIDC databases, so they change in the same step. A rotated `op-service-account` token is also written to its Claude Code settings file, except in a scheduled run. [Claude Code MCP servers](#claude-code-mcp-servers) are only updated by `sync --apply`. Anything else that reads the secret, such as a `.env` file on a server, picks up the new value the next time you render it.
 
@@ -181,7 +181,22 @@ On other systems, run `npx environment-manager rotate production --due --apply` 
 
 ## Environments
 
-The environment name, `production` above, picks the manifest file (`production.manifest.yaml`) and filters `rotation.yaml` entries by their `environments` list. For `rotation.yaml` entries, the `preview` environment reads and writes the 1Password field with `_preview` appended, so one item can hold both values.
+For `render`, the name (`production` above) picks the manifest file, `production.manifest.yaml`. For every other command it is an environment, and picks what in `rotation.yaml` the command acts on:
+
+- a **secret** belongs to the environments in its `environments` list;
+- a **database** belongs to the environments it has a Neon branch for; see [Neon databases](#neon-databases).
+
+`production` and `preview` always exist. Another name exists once a secret lists it or a database has a branch for it. `sync`, `verify`, `rotate`, `record` and `schedule install` refuse any other name: they list the names there are and exit 1 before they read a credential, so a mistyped `rotate prod --apply` changes nothing.
+
+```
+Rotation failed: "prod" is not an environment in rotation.yaml (environments: production, preview, staging). To add one, list it in a secret's `environments` or give a database a branch for it under `neon.branches`.
+```
+
+Names are compared exactly: `Production` is not `production`.
+
+One name never stands for another. Where only a secret lists `staging`, `rotate staging --apply` rotates that secret and no database: a database with no `staging` branch is shown as `skipped`, in the preview too, and `rotate staging --due` never finds it due.
+
+For `rotation.yaml` entries, the `preview` environment reads and writes the 1Password field with `_preview` appended, so one item can hold both values. Every other environment uses the field as it is written.
 
 ## Credentials the tool itself needs
 
@@ -210,11 +225,37 @@ databases:
     onePassword: { itemId: "Database", field: "connection_string" }
 ```
 
+`neon` says which branch each environment uses:
+
+- `productionBranchId` is the branch of `production`, and `previewBranchId` the branch of `preview`. Either can be left out.
+- `branches` maps an environment name to a branch id, for environments with other names:
+
+  ```yaml
+      neon:
+        projectId: "your-project-id"
+        branches:
+          live: "br-production-id"
+          staging: "br-production-id"
+          preview: "br-preview-id"
+        roleName: app_user
+  ```
+
+  `branches.production` and `branches.preview` mean the same as the two keys above. Both forms can be used together; an environment given two different branch ids is refused.
+
+A database is rotated only in an [environment](#environments) it has a branch for. No name falls back to the production branch: in an environment without one, `rotate` leaves the database alone and shows it as `skipped`. The preview prints the branch that `--apply` would reset:
+
+```
+~ main/production                   dry-run  branch br-production-id
+~ session-secret/production         dry-run
+```
+
+The new connection string goes to the `onePassword` field, and for `preview` to that field with `_preview` appended. Only `preview` has a field of its own, so every other environment of a database must use the same branch, as `live` and `staging` do above. `rotation.yaml` is refused when two environments with different branches would write to the same field. That includes `production` and `preview` when the field is written with `_preview` already, because such a field is used as it is.
+
 `rotate production --service main` rotates only that database, and no secret. Without `--service` or `--secret`, `--mode db` rotates every database and no secret, `--mode secrets` every secret and no database, and `--mode all`, the default, both. Any other `--mode` value is an error, and so is a name flag of the kind `--mode` leaves out, such as `--mode db --secret session-secret`.
 
 ## OIDC client secrets
 
-If you run your own OIDC provider, the `idp-client` type keeps a client's secret in its database in step with 1Password. The database must have an `oidc_clients` table with `client_id`, `client_secret`, `previous_client_secret`, and `updated_at` columns, and must be one of your `databases`.
+If you run your own OIDC provider, the `idp-client` type keeps a client's secret in its database in step with 1Password. The database must have an `oidc_clients` table with `client_id`, `client_secret`, `previous_client_secret`, and `updated_at` columns, and must be one of your `databases`. That database needs a branch for every environment the secret lists: `rotation.yaml` is refused otherwise, because a rotation would put the new secret in 1Password and could not write it to the database.
 
 ```yaml
   - name: web-client-secret

@@ -20,6 +20,7 @@ import { checkStaleness, loadRotationState, recordRotation, rotationKey } from '
 import { reconcileClaudeCode, type ClaudeCodeReconcileResult } from './reconcile-claude-code.js'
 import { selectDue } from './due.js'
 import { selectRotationTargets } from './rotation-selection.js'
+import { assertKnownEnvironment, inEnvironment, neonBranchId } from './environments.js'
 import { resolveGitHubToken } from './github-token.js'
 import { notify } from './notify.js'
 import { writeSettingsToken } from './settings-local.js'
@@ -50,13 +51,18 @@ function requireEnv(key: string): string {
   return v
 }
 
-async function bootstrapEnv(root: string): Promise<void> {
+/**
+ * Checks rotation.yaml and the environment name, then loads the tool's own
+ * credentials. A config or a name that is refused costs no 1Password call.
+ */
+async function bootstrapEnv(root: string, env: string): Promise<void> {
   const config = loadRotationConfig(root)
   const errors = validateRotationConfig(config)
   if (errors.length) {
     console.error(`Config validation failed:\n${errors.map((e) => `  x ${e}`).join('\n')}`)
     process.exit(1)
   }
+  assertKnownEnvironment(config, env)
   await resolveToolEnv(config.toolEnv, new OnePasswordSecretStore())
 }
 
@@ -114,10 +120,12 @@ function printRotation(results: RotationOutcome[]): void {
   for (const r of results) {
     const icon = r.status === 'ok' ? '+' : r.status === 'error' ? 'x' : '~'
     const label = `${icon} ${r.name}/${r.env}`.padEnd(35)
+    // For a database: the Neon branch whose role password is reset.
+    const branch = r.branchId ? `branch ${r.branchId}` : ''
     if (r.status === 'ok') {
-      console.log(`${label} ok`)
+      console.log(`${label} ${'ok'.padEnd(9)}${branch}`.trimEnd())
     } else if (r.status === 'dry-run') {
-      console.log(`${label} dry-run`)
+      console.log(`${label} ${'dry-run'.padEnd(9)}${branch}`.trimEnd())
     } else if (r.status === 'skipped') {
       console.log(`${label} skipped  ${r.error ?? ''}`)
     } else {
@@ -162,6 +170,8 @@ function printRender(result: RenderResult, outPath?: string): void {
   }
 }
 
+const ENV_ARGUMENT = 'Environment: production, preview, or another name rotation.yaml uses (in a secret\'s `environments` or a database\'s `neon.branches`)'
+
 const program = new Command()
   .name('environment-manager')
   .description('Declarative environment variable sync, secret rotation, and verification')
@@ -181,12 +191,12 @@ Run from the repo root. Config lives in .environment-manager/.`)
 
 program
   .command('sync')
-  .argument('<env>', 'Environment key in rotation.yaml: preview or production')
+  .argument('<env>', ENV_ARGUMENT)
   .option('--apply', 'Actually reconcile (default is dry-run)', false)
   .description('Push 1Password values to GitHub Actions secrets, OIDC client databases and Claude Code settings (preview unless --apply)')
   .action(async (env: string, opts: { apply: boolean }) => {
     const root = getRepoRoot()
-    await bootstrapEnv(root)
+    await bootstrapEnv(root, env)
     const rotationConfig = loadRotationConfig(root)
     const adapters = buildAdapters({ needsDb: usesNeon(rotationConfig), needsGithub: true })
 
@@ -228,7 +238,7 @@ program
 
 program
   .command('rotate')
-  .argument('<env>', 'Environment key in rotation.yaml: preview or production')
+  .argument('<env>', ENV_ARGUMENT)
   .option('--apply', 'Actually rotate (default is dry-run)', false)
   .option('--service <name>', 'Rotate only this database, and no secret unless --secret names one')
   .option('--secret <name>', 'Rotate only this secret, and no database unless --service names one')
@@ -272,6 +282,10 @@ async function runRotate(root: string, env: string, opts: {
     throw new Error(`config validation failed:\n${errors.map((e) => `  x ${e}`).join('\n')}`)
   }
 
+  // Throws for an environment rotation.yaml does not use, such as a mistyped
+  // `prod`, before anything below loads a credential or reads the history.
+  assertKnownEnvironment(rotationConfig, env)
+
   // Throws for a name rotation.yaml does not define, or a --mode that cannot
   // be meant, before anything below loads a credential. --due narrows it.
   const selection = selectRotationTargets(rotationConfig, opts)
@@ -281,7 +295,9 @@ async function runRotate(root: string, env: string, opts: {
   if (opts.due) {
     const state = loadRotationState(root)
     const key = (item: { name: string }) => rotationKey(env, item.name)
-    dbs = selectDue(dbs, state, new Date(), key)
+    // A database with no branch for this environment is never due: it has no
+    // history here only because it is never rotated here.
+    dbs = selectDue(dbs.filter((db) => neonBranchId(db, env) !== undefined), state, new Date(), key)
     secrets = selectDue(
       secrets.filter((s) => s.environments.includes(env) && s.type !== 'external' && !s.skipRotation),
       state,
@@ -296,12 +312,13 @@ async function runRotate(root: string, env: string, opts: {
     console.log(`${new Date().toISOString()} due in ${env}: ${[...dbs, ...secrets].map((i) => i.name).join(', ')}`)
   }
 
-  await bootstrapEnv(root)
+  await bootstrapEnv(root, env)
   const adapters = buildAdapters({ needsDb: usesNeon(rotationConfig), needsGithub: true })
 
   const dryRun = !opts.apply
   const allResults: RotationOutcome[] = []
   for (const db of dbs) {
+    // A database with no branch for this environment comes back as skipped.
     allResults.push(...await rotateDatabase(db, env, adapters, dryRun))
   }
   for (const secret of secrets) {
@@ -363,12 +380,13 @@ async function runRotate(root: string, env: string, opts: {
 
 program
   .command('record')
-  .argument('<env>', 'Environment key in rotation.yaml')
+  .argument('<env>', ENV_ARGUMENT)
   .argument('<name>', 'Secret or database name from rotation.yaml')
   .description('Record that a credential was rotated by hand, restarting its rotationIntervalDays clock')
   .action((env: string, name: string) => {
     const root = getRepoRoot()
     const config = loadRotationConfig(root)
+    assertKnownEnvironment(config, env)
     const known = [...config.databases, ...config.secrets].some((i) => i.name === name)
     if (!known) {
       console.error(`Error: "${name}" is not a database or secret in rotation.yaml`)
@@ -384,7 +402,7 @@ const schedule = program
 
 schedule
   .command('install')
-  .argument('<env>', 'Environment key in rotation.yaml')
+  .argument('<env>', ENV_ARGUMENT)
   .option('--hour <hour>', 'Hour of day (0-23) for the daily run', '10')
   .description('Install (or refresh) the LaunchAgent for this repo and environment, pinned to this release')
   .action(async (env: string, opts: { hour: string }) => {
@@ -393,7 +411,10 @@ schedule
       console.error('Error: --hour must be 0-23')
       process.exit(1)
     }
-    const result = await installSchedule(getRepoRoot(), env, hour)
+    const root = getRepoRoot()
+    // The job runs `rotate <env>` once right away: refuse a name it would refuse.
+    assertKnownEnvironment(loadRotationConfig(root), env)
+    const result = await installSchedule(root, env, hour)
     console.log(`Installed ${result.label}`)
     console.log(`  runs:  ${result.command.join(' ')}`)
     console.log(`  when:  at login, and daily at ${String(hour).padStart(2, '0')}:00`)
@@ -406,7 +427,7 @@ schedule
 
 schedule
   .command('uninstall')
-  .argument('<env>', 'Environment key in rotation.yaml')
+  .argument('<env>', 'The environment the LaunchAgent was installed for')
   .description('Remove the LaunchAgent for this repo and environment')
   .action(async (env: string) => {
     const { label, removed } = await uninstallSchedule(getRepoRoot(), env)
@@ -415,7 +436,7 @@ schedule
 
 schedule
   .command('status')
-  .argument('<env>', 'Environment key in rotation.yaml')
+  .argument('<env>', 'The environment the LaunchAgent was installed for')
   .description('Show whether the LaunchAgent is installed, its pinned release, and recent log lines')
   .action(async (env: string) => {
     const root = getRepoRoot()
@@ -432,8 +453,8 @@ schedule
 
     const config = loadRotationConfig(root)
     const state = loadRotationState(root)
-    const scheduled = [...config.databases, ...config.secrets.filter((x) => x.environments.includes(env))]
-      .filter((i) => i.rotationIntervalDays)
+    const here = inEnvironment(config, env)
+    const scheduled = [...here.databases, ...here.secrets].filter((i) => i.rotationIntervalDays)
     if (scheduled.length) {
       console.log('  intervals:')
       for (const i of scheduled) {
@@ -445,11 +466,11 @@ schedule
 
 program
   .command('verify')
-  .argument('<env>', 'Environment key in rotation.yaml: preview or production')
+  .argument('<env>', ENV_ARGUMENT)
   .description('Verify GitHub Actions secrets match 1Password values via fingerprint comparison')
   .action(async (env: string) => {
     const root = getRepoRoot()
-    await bootstrapEnv(root)
+    await bootstrapEnv(root, env)
     const rotationConfig = loadRotationConfig(root)
     const adapters = buildAdapters({ needsGithub: true })
 

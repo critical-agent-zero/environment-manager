@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { neonBranchId } from './environments.js'
 import { resolveOpField } from './op-field.js'
 import type {
   Adapters,
@@ -17,13 +18,16 @@ export async function rotateDatabase(
   adapters: Adapters,
   dryRun: boolean,
 ): Promise<RotationOutcome[]> {
-  if (dryRun) {
-    return [{ name: db.name, env, status: 'dry-run' }]
+  // Never the production branch for a name that has none: a mistyped or new
+  // environment leaves the database alone, in a dry run and in a real one.
+  const branchId = neonBranchId(db, env)
+  if (!branchId) {
+    return [{ name: db.name, env, status: 'skipped', error: `no Neon branch for "${env}"` }]
   }
 
-  const branchId = env === 'preview'
-    ? db.neon.previewBranchId
-    : db.neon.productionBranchId
+  if (dryRun) {
+    return [{ name: db.name, env, status: 'dry-run', branchId }]
+  }
 
   // 1. Reset role password — returns the authoritative new password
   const newPassword = await adapters.database!.resetRolePassword(db.neon.projectId, branchId, db.neon.roleName)
@@ -42,7 +46,7 @@ export async function rotateDatabase(
   const opField = resolveOpField(db.onePassword.field, env)
   await adapters.secrets.write(db.onePassword.itemId, opField, connectionUri)
 
-  return [{ name: db.name, env, status: 'ok' }]
+  return [{ name: db.name, env, status: 'ok', branchId }]
 }
 
 // ---------------------------------------------------------------------------

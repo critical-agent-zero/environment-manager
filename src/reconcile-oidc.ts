@@ -1,3 +1,4 @@
+import { neonBranchId } from './environments.js'
 import { resolveOpField, readOpItemField } from './op-field.js'
 import type {
   Adapters,
@@ -51,6 +52,19 @@ export async function reconcileOidcClients(
       continue
     }
 
+    // Never the production branch for a name that has none. Validation
+    // refuses such a config; this covers a caller that skipped it.
+    const branchId = neonBranchId(dbConfig, env)
+    if (!branchId) {
+      results.push({
+        clientId: secret.oidcClientId,
+        secretName: secret.name,
+        status: 'error',
+        error: `database "${dbConfig.name}" has no Neon branch for "${env}"`,
+      })
+      continue
+    }
+
     if (!secret.onePassword) {
       results.push({
         clientId: secret.oidcClientId,
@@ -79,9 +93,6 @@ export async function reconcileOidcClients(
     // Get IDP database connection URI
     let connectionUri: string
     try {
-      const branchId = env === 'preview'
-        ? dbConfig.neon.previewBranchId
-        : dbConfig.neon.productionBranchId
       connectionUri = await adapters.database.getConnectionUri(
         dbConfig.neon.projectId, branchId, dbConfig.neon.roleName,
       )

@@ -67,8 +67,16 @@ export interface DatabaseRotationConfig {
   rotationIntervalDays?: number
   neon: {
     projectId: string
-    productionBranchId: string
-    previewBranchId: string
+    /** The branch of the `production` environment: the same as `branches.production`. */
+    productionBranchId?: string
+    /** The branch of the `preview` environment: the same as `branches.preview`. */
+    previewBranchId?: string
+    /**
+     * Environment name to Neon branch id. An environment with no branch here
+     * (or, for production and preview, in the two keys above) has none: the
+     * database is left alone in it. Read it with `neonBranchId`.
+     */
+    branches?: Record<string, string>
     roleName: string
   }
   onePassword: {
@@ -160,6 +168,8 @@ export interface RotationOutcome {
   env: string
   status: 'ok' | 'dry-run' | 'skipped' | 'error'
   error?: string
+  /** For a database: the Neon branch whose role password is (dry-run) or was (ok) reset. */
+  branchId?: string
 }
 
 export interface RotationStalenessWarning {

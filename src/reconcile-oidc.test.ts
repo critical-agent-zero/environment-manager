@@ -175,6 +175,59 @@ describe('reconcileOidcClients', () => {
     )
   })
 
+  it('uses the neon.branches entry of another environment', async () => {
+    const reader: SecretReader = vi.fn(async () => 'new-secret')
+    const config = makeRotationConfig()
+    config.databases[0].neon = { projectId: 'neon-proj-1', branches: { live: 'br-live', preview: 'br-preview' }, roleName: 'neondb_owner' }
+    config.secrets[0].environments = ['live']
+    const adapters = makeAdapters({ dbSecret: 'old-secret' })
+
+    const results = await reconcileOidcClients(config, 'live', adapters, reader)
+
+    expect(results.map((r) => r.status)).toEqual(['updated'])
+    expect(adapters.database!.getConnectionUri).toHaveBeenCalledWith('neon-proj-1', 'br-live', 'neondb_owner')
+    expect(reader).toHaveBeenCalledWith('op-item-2', 'app_client_secret')
+  })
+
+  it('never falls back to the production branch: an environment without a branch is an error, and nothing is read or written', async () => {
+    const reader: SecretReader = vi.fn(async () => 'new-secret')
+    const config = makeRotationConfig()
+    config.secrets[0].environments = ['preview', 'staging']
+    const adapters = makeAdapters({ dbSecret: 'old-secret' })
+
+    const results = await reconcileOidcClients(config, 'staging', adapters, reader)
+
+    expect(results).toEqual([{
+      clientId: 'web-app',
+      secretName: 'app-client-secret-preview',
+      status: 'error',
+      error: 'database "auth" has no Neon branch for "staging"',
+    }])
+    expect(reader).not.toHaveBeenCalled()
+    expect(adapters.database!.getConnectionUri).not.toHaveBeenCalled()
+    expect(adapters.idpDatabase!.readOidcClientSecret).not.toHaveBeenCalled()
+    expect(adapters.idpDatabase!.updateOidcClientSecret).not.toHaveBeenCalled()
+  })
+
+  it('reports the other clients when one has no branch for the environment', async () => {
+    const reader: SecretReader = vi.fn(async () => 'secret')
+    const config = makeRotationConfig()
+    config.databases.push({
+      name: 'other',
+      neon: { projectId: 'neon-proj-2', productionBranchId: 'br-other-prod', branches: { staging: 'br-other-prod' }, roleName: 'neondb_owner' },
+      onePassword: { itemId: 'op-item-3', field: 'other_database_url' },
+    })
+    config.secrets[0].environments = ['staging']
+    config.secrets.push({ ...config.secrets[0], name: 'other-client-secret', oidcClientId: 'other-app', idpDatabase: 'other' })
+    const adapters = makeAdapters({ dbSecret: 'secret' })
+
+    const results = await reconcileOidcClients(config, 'staging', adapters, reader)
+
+    expect(results.map((r) => `${r.secretName} ${r.status}`)).toEqual(['app-client-secret-preview error', 'other-client-secret ok'])
+    expect(adapters.database!.getConnectionUri).toHaveBeenCalledTimes(1)
+    expect(adapters.database!.getConnectionUri).toHaveBeenCalledWith('neon-proj-2', 'br-other-prod', 'neondb_owner')
+  })
+
   it('appends _preview to 1Password field for preview env', async () => {
     const reader: SecretReader = vi.fn(async () => 'secret')
     const adapters = makeAdapters({ dbSecret: 'secret' })

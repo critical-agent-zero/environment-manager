@@ -170,14 +170,105 @@ describe('rotateDatabase', () => {
 
     const results = await rotateDatabase(db, 'production', adapters, true)
 
+    // The dry run names the branch whose role password --apply would reset
     expect(results).toEqual([
-      { name: 'mydb', env: 'production', status: 'dry-run' },
+      { name: 'mydb', env: 'production', status: 'dry-run', branchId: 'br-prod-1' },
     ])
 
     // No API calls should have been made
     expect(adapters.database!.resetRolePassword).not.toHaveBeenCalled()
     expect(adapters.database!.getConnectionUri).not.toHaveBeenCalled()
     expect(adapters.secrets.write).not.toHaveBeenCalled()
+  })
+
+  it('names the preview branch in a preview dry run', async () => {
+    const { rotateDatabase } = await import('./rotate.js')
+
+    expect(await rotateDatabase(db, 'preview', adapters, true)).toEqual([
+      { name: 'mydb', env: 'preview', status: 'dry-run', branchId: 'br-preview-1' },
+    ])
+  })
+
+  it('reports the branch it reset', async () => {
+    const { rotateDatabase } = await import('./rotate.js')
+
+    expect(await rotateDatabase(db, 'production', adapters, false)).toEqual([
+      { name: 'mydb', env: 'production', status: 'ok', branchId: 'br-prod-1' },
+    ])
+  })
+
+  it('writes the preview connection string to the _preview field', async () => {
+    const { rotateDatabase } = await import('./rotate.js')
+
+    await rotateDatabase(db, 'preview', adapters, false)
+
+    expect(adapters.secrets.write).toHaveBeenCalledWith(
+      'op-item-1', 'connectionString_preview', 'postgres://user:new-pass@host/db',
+    )
+  })
+
+  describe('an environment other than production and preview', () => {
+    function expectNothingCalled(): void {
+      expect(adapters.database!.resetRolePassword).not.toHaveBeenCalled()
+      expect(adapters.database!.getConnectionUri).not.toHaveBeenCalled()
+      expect(adapters.secrets.write).not.toHaveBeenCalled()
+    }
+
+    it('is not rotated on the production branch: without a branch of its own the database is skipped', async () => {
+      const { rotateDatabase } = await import('./rotate.js')
+
+      for (const env of ['prod', 'staging']) {
+        expect(await rotateDatabase(db, env, adapters, false)).toEqual([
+          { name: 'mydb', env, status: 'skipped', error: `no Neon branch for "${env}"` },
+        ])
+      }
+      expectNothingCalled()
+    })
+
+    it('is skipped in a dry run too, so the preview shows it', async () => {
+      const { rotateDatabase } = await import('./rotate.js')
+
+      expect(await rotateDatabase(db, 'staging', adapters, true)).toEqual([
+        { name: 'mydb', env: 'staging', status: 'skipped', error: 'no Neon branch for "staging"' },
+      ])
+      expectNothingCalled()
+    })
+
+    it('uses its neon.branches entry and the base 1Password field', async () => {
+      const { rotateDatabase } = await import('./rotate.js')
+      db.neon = { projectId: 'neon-proj-1', branches: { live: 'br-live-1', preview: 'br-preview-1' }, roleName: 'neondb_owner' }
+
+      expect(await rotateDatabase(db, 'live', adapters, false)).toEqual([
+        { name: 'mydb', env: 'live', status: 'ok', branchId: 'br-live-1' },
+      ])
+      expect(adapters.database!.resetRolePassword).toHaveBeenCalledWith('neon-proj-1', 'br-live-1', 'neondb_owner')
+      expect(adapters.database!.getConnectionUri).toHaveBeenCalledWith('neon-proj-1', 'br-live-1', 'neondb_owner')
+      expect(adapters.secrets.write).toHaveBeenCalledWith(
+        'op-item-1', 'connectionString', 'postgres://user:new-pass@host/db',
+      )
+    })
+
+    it('takes preview from neon.branches as from previewBranchId', async () => {
+      const { rotateDatabase } = await import('./rotate.js')
+      db.neon = { projectId: 'neon-proj-1', branches: { live: 'br-live-1', preview: 'br-preview-1' }, roleName: 'neondb_owner' }
+
+      await rotateDatabase(db, 'preview', adapters, false)
+
+      expect(adapters.database!.resetRolePassword).toHaveBeenCalledWith('neon-proj-1', 'br-preview-1', 'neondb_owner')
+      expect(adapters.secrets.write).toHaveBeenCalledWith(
+        'op-item-1', 'connectionString_preview', 'postgres://user:new-pass@host/db',
+      )
+    })
+
+    it('skips production when only neon.branches is given and it has no production key', async () => {
+      const { rotateDatabase } = await import('./rotate.js')
+      db.neon = { projectId: 'neon-proj-1', branches: { live: 'br-live-1' }, roleName: 'neondb_owner' }
+
+      expect(await rotateDatabase(db, 'production', adapters, false)).toEqual([
+        { name: 'mydb', env: 'production', status: 'skipped', error: 'no Neon branch for "production"' },
+      ])
+      expectNothingCalled()
+    })
   })
 })
 

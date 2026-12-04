@@ -12,6 +12,7 @@ export { computeRender, renderDotenv, writeEnvFile, type RenderResult, type Rend
 export { rotateDatabase, rotateSecret } from './rotate.js'
 export { reconcileOidcClients, type OidcReconcileResult } from './reconcile-oidc.js'
 export { validateRotationConfig } from './config-validation.js'
+export { neonBranchId, knownEnvironments } from './environments.js'
 export { checkStaleness, recordRotation, loadRotationState, saveRotationState, rotationKey } from './rotation-state.js'
 export { reconcileClaudeCode, type ClaudeCodeReconcileResult } from './reconcile-claude-code.js'
 

@@ -6,7 +6,8 @@ import { loadManifest, loadRotationConfig } from './manifest.js'
 import { reconcileOidcClients, type OidcReconcileResult } from './reconcile-oidc.js'
 import { reconcileGitHubSecrets, defaultReadOpField as readOpField, type GitHubReconcileResult } from './reconcile-github.js'
 import { computeRender, writeEnvFile, type RenderResult } from './render.js'
-import { rotateDatabase, rotateSecret } from './rotate.js'
+import { rotateDatabase, rotateSecret, rotatesSecret } from './rotate.js'
+import { confirmRotation, confirmationRefusal, formatRotationPlan, planRotation } from './confirm-rotation.js'
 import { validateRotationConfig } from './config-validation.js'
 import { resolveToolEnv, type ToolCredentials } from './resolve-tool-env.js'
 import { OnePasswordSecretStore } from './adapters/onepassword.js'
@@ -191,7 +192,7 @@ Examples:
   environment-manager render production --out .env    Write it to .env
   environment-manager verify production               Check GitHub Actions secrets match 1Password
   environment-manager sync production --apply         Push 1Password values to GitHub and OIDC clients
-  environment-manager rotate production               Preview a rotation (add --apply to rotate)
+  environment-manager rotate production               Preview a rotation (add --apply to rotate; it asks first)
 
 Run from the repo root. Config lives in .environment-manager/. A command that reads
 rotation.yaml checks it first and lists what is wrong with it before it acts.`)
@@ -250,7 +251,8 @@ program
 program
   .command('rotate')
   .argument('<env>', ENV_ARGUMENT)
-  .option('--apply', 'Actually rotate (default is dry-run)', false)
+  .option('--apply', 'Actually rotate (default is dry-run); asks first unless --yes', false)
+  .option('--yes', 'With --apply: rotate without asking. Required when not run from a terminal (cron, CI, a pipe)', false)
   .option('--service <name>', 'Rotate only this database, and no secret unless --secret names one')
   .option('--secret <name>', 'Rotate only this secret, and no database unless --service names one')
   .option('--mode <mode>', 'Without --service or --secret: db (every database), secrets (every secret), or all', 'all')
@@ -260,6 +262,7 @@ program
   .option('--skip-sync', 'Skip the automatic reconcile after rotation', false)
   .action(async (env: string, opts: {
     apply: boolean
+    yes: boolean
     service?: string
     secret?: string
     mode: string
@@ -280,6 +283,7 @@ program
 
 async function runRotate(root: string, env: string, opts: {
   apply: boolean
+  yes: boolean
   service?: string
   secret?: string
   mode: string
@@ -306,19 +310,36 @@ async function runRotate(root: string, env: string, opts: {
     // A database with no branch for this environment is never due: it has no
     // history here only because it is never rotated here.
     dbs = selectDue(dbs.filter((db) => neonBranchId(db, env) !== undefined), state, new Date(), key)
-    secrets = selectDue(
-      secrets.filter((s) => s.environments.includes(env) && s.type !== 'external' && !s.skipRotation),
-      state,
-      new Date(),
-      key,
-    )
+    secrets = selectDue(secrets.filter((s) => rotatesSecret(s, env)), state, new Date(), key)
     printStalenessWarnings(checkStaleness(rotationConfig.secrets, env, root))
     if (dbs.length === 0 && secrets.length === 0) {
       console.log(`${new Date().toISOString()} nothing due for rotation in ${env}`)
-      return
+    } else {
+      console.log(`${new Date().toISOString()} due in ${env}: ${[...dbs, ...secrets].map((i) => i.name).join(', ')}`)
     }
-    console.log(`${new Date().toISOString()} due in ${env}: ${[...dbs, ...secrets].map((i) => i.name).join(', ')}`)
   }
+  const nothingDue = opts.due && dbs.length === 0 && secrets.length === 0
+
+  // --apply says what it is about to rotate and, in a terminal, asks, before
+  // anything below loads a credential. Where nobody can be asked it needs
+  // --yes, also with nothing selected or due: EM_SCHEDULED does not replace it.
+  if (opts.apply) {
+    const plan = planRotation(dbs, secrets, env)
+    if (!nothingDue) {
+      for (const line of formatRotationPlan(plan, env)) console.log(line)
+    }
+    const confirmation = await confirmRotation(plan.length, env, opts)
+    // A no and nobody to ask leave by the same door: nothing below runs for either.
+    if (confirmation !== 'confirmed') {
+      console.error(confirmationRefusal(confirmation))
+      if (confirmation === 'needs-yes' && opts.notify) {
+        await notify('environment-manager', `Nothing rotated in ${env}: the command needs --yes. See the log.`)
+      }
+      process.exit(1)
+    }
+  }
+
+  if (nothingDue) return
 
   const credentials = await bootstrapEnv(rotationConfig, env)
   const adapters = buildAdapters(credentials, { needsDb: usesNeon(rotationConfig), needsGithub: true })
@@ -408,7 +429,7 @@ program
 
 const schedule = program
   .command('schedule')
-  .description('Run `rotate <env> --due --apply` at login and daily via a macOS LaunchAgent')
+  .description('Run `rotate <env> --due --apply --yes` at login and daily via a macOS LaunchAgent')
 
 schedule
   .command('install')

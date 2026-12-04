@@ -197,7 +197,7 @@ describe('environment names', () => {
 
   describe('a name only a secret lists', () => {
     it('rotate --apply rotates that secret and no database', () => {
-      const { code, out } = run(['rotate', 'staging', '--apply'], { neonKey: 'x' })
+      const { code, out } = run(['rotate', 'staging', '--apply', '--yes'], { neonKey: 'x' })
       expect(code).toBe(0)
       expect(summary(out, 'staging')).toEqual(['main skipped', 'session-secret ok'])
       expect(out).toMatch(/^~ main\/staging\s+skipped\s+no Neon branch for "staging"$/m)
@@ -215,7 +215,7 @@ describe('environment names', () => {
     })
 
     it('--due does not find the database due, though it was never rotated there', () => {
-      const { code, out } = run(['rotate', 'staging', '--due', '--apply'], { neonKey: 'x' })
+      const { code, out } = run(['rotate', 'staging', '--due', '--apply', '--yes'], { neonKey: 'x' })
       expect(code).toBe(0)
       expect(out).toMatch(/due in staging: session-secret$/m)
       expect(summary(out, 'staging')).toEqual(['session-secret ok'])
@@ -225,14 +225,14 @@ describe('environment names', () => {
 
     it('--due with nothing else due contacts nothing', () => {
       writeFileSync(state, JSON.stringify({ lastRotated: { 'staging/session-secret': new Date().toISOString() } }))
-      const { code, out } = run(['rotate', 'staging', '--due', '--apply'])
+      const { code, out } = run(['rotate', 'staging', '--due', '--apply', '--yes'])
       expect(code).toBe(0)
       expect(out).toContain('nothing due for rotation in staging')
       expect(existsSync(calls)).toBe(false)
     })
 
     it('--service names the database, and it is still left out', () => {
-      const { code, out } = run(['rotate', 'staging', '--apply', '--service', 'main'], { neonKey: 'x' })
+      const { code, out } = run(['rotate', 'staging', '--apply', '--yes', '--service', 'main'], { neonKey: 'x' })
       expect(code).toBe(0)
       expect(summary(out, 'staging')).toEqual(['main skipped'])
       expect(recordedCalls()).toEqual([])
@@ -258,7 +258,7 @@ describe('environment names', () => {
 
   describe('production and preview, as before', () => {
     it('production resets the productionBranchId branch and writes the base field', () => {
-      const { code, out } = run(['rotate', 'production', '--apply', '--skip-sync', '--service', 'main'], { neonKey: 'x' })
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes', '--skip-sync', '--service', 'main'], { neonKey: 'x' })
       expect(code).toBe(0)
       expect(out).toMatch(/^\+ main\/production\s+ok\s+branch br-main-prod$/m)
       const made = recordedCalls()
@@ -270,7 +270,7 @@ describe('environment names', () => {
     })
 
     it('preview resets the previewBranchId branch and writes the _preview field', () => {
-      const { code, out } = run(['rotate', 'preview', '--apply', '--skip-sync', '--service', 'main'], { neonKey: 'x' })
+      const { code, out } = run(['rotate', 'preview', '--apply', '--yes', '--skip-sync', '--service', 'main'], { neonKey: 'x' })
       expect(code).toBe(0)
       expect(out).toMatch(/^\+ main\/preview\s+ok\s+branch br-main-preview$/m)
       const made = recordedCalls()
@@ -282,7 +282,7 @@ describe('environment names', () => {
     })
 
     it('rotate without a name flag selects the database and the secret', () => {
-      const { code, out } = run(['rotate', 'production', '--apply', '--skip-sync'], { neonKey: 'x' })
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes', '--skip-sync'], { neonKey: 'x' })
       expect(code).toBe(0)
       expect(summary(out, 'production')).toEqual(['main ok', 'session-secret ok'])
     })
@@ -301,7 +301,7 @@ describe('environment names', () => {
     beforeEach(() => useConfig(BRANCHES_YAML))
 
     it('rotates the branch of its own environment and writes the base field', () => {
-      const { code, out } = run(['rotate', 'live', '--apply', '--skip-sync'], { neonKey: 'x' })
+      const { code, out } = run(['rotate', 'live', '--apply', '--yes', '--skip-sync'], { neonKey: 'x' })
       expect(code).toBe(0)
       expect(summary(out, 'live')).toEqual(['main ok', 'session-secret ok'])
       const made = recordedCalls()
@@ -312,7 +312,7 @@ describe('environment names', () => {
     })
 
     it('takes preview from the map', () => {
-      const { code } = run(['rotate', 'preview', '--apply', '--skip-sync'], { neonKey: 'x' })
+      const { code } = run(['rotate', 'preview', '--apply', '--yes', '--skip-sync'], { neonKey: 'x' })
       expect(code).toBe(0)
       const made = recordedCalls()
       expect(made[0]).toContain('/branches/br-main-preview/roles/app_user/reset_password')
@@ -332,7 +332,7 @@ describe('environment names', () => {
     })
 
     it('production has no branch here, and falls back to none', () => {
-      const { code, out } = run(['rotate', 'production', '--apply', '--skip-sync'], { neonKey: 'x' })
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes', '--skip-sync'], { neonKey: 'x' })
       expect(code).toBe(0)
       expect(summary(out, 'production')).toEqual(['main skipped'])
       expect(recordedCalls()).toEqual([])

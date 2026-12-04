@@ -221,7 +221,7 @@ ${ENTRIES}`)
   })
 
   describe('NEON_API_KEY', () => {
-    const ROTATE_DATABASE = ['rotate', 'production', '--service', 'main', '--apply', '--skip-sync']
+    const ROTATE_DATABASE = ['rotate', 'production', '--service', 'main', '--apply', '--yes', '--skip-sync']
 
     it('comes from toolEnv when the environment has none', () => {
       const { code } = run(ROTATE_DATABASE)
@@ -261,7 +261,7 @@ ${ENTRIES}`)
     }
 
     it('rotate --apply: op and the notifier receive no toolEnv value', () => {
-      const { code } = run(['rotate', 'production', '--service', 'main', '--apply', '--notify'])
+      const { code } = run(['rotate', 'production', '--service', 'main', '--apply', '--yes', '--notify'])
       expect(code).toBe(0)
       // Both references were read, then op ran again to store the new connection string.
       expect(started().slice(0, 2).sort()).toEqual([`op read ${GITHUB_REF}`, `op read ${NEON_REF}`].sort())

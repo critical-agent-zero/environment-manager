@@ -179,7 +179,7 @@ describe('an op-service-account entry chooses where its token goes', () => {
     })
 
     it('rotate --apply creates the account and pushes its token to that environment only', () => {
-      const { code, out } = run(['rotate', 'production', '--apply'])
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes'])
 
       expect(code).toBe(0)
       expect(out).toMatch(/^\+ op-token\/production\s+ok/m)
@@ -223,7 +223,7 @@ describe('an op-service-account entry chooses where its token goes', () => {
     })
 
     it('rotate --apply creates the account and stores its token in 1Password only', () => {
-      const { code, out } = run(['rotate', 'production', '--apply'])
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes'])
 
       expect(code).toBe(0)
       expect(out).toMatch(/^\+ op-token\/production\s+ok/m)
@@ -236,7 +236,7 @@ describe('an op-service-account entry chooses where its token goes', () => {
 
     it('rotate --apply refuses the entry when it has no onePassword either, and creates no account', () => {
       useConfig(config([]).replace(/^    onePassword: .*\n/m, ''))
-      const { code, out } = run(['rotate', 'production', '--apply'])
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes'])
 
       expect(code).toBe(1)
       expect(out).toMatch(/^x op-token\/production\s+FAILED/m)
@@ -312,7 +312,7 @@ describe('an op-service-account entry chooses where its token goes', () => {
     })
 
     it('rotate --apply writes the settings file and pushes the repository secret', () => {
-      const { code, out } = run(['rotate', 'production', '--apply'])
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes'])
 
       expect(code).toBe(0)
       expect(out).toContain('[rotate] Updated .claude/settings.local.json')
@@ -380,7 +380,7 @@ describe('an op-service-account entry chooses where its token goes', () => {
   // The notifier is only started on macOS.
   describe.runIf(process.platform === 'darwin')('the notification of a scheduled rotation', () => {
     const notification = (): string => recordedCalls().find((c) => c.startsWith('osascript ')) ?? ''
-    const SCHEDULED = ['rotate', 'production', '--due', '--apply', '--notify']
+    const SCHEDULED = ['rotate', 'production', '--due', '--apply', '--notify', '--yes']
 
     it('asks for a sync in the repository when the entry has a settings file there', () => {
       useConfig(config([SETTINGS, PAIR, ENVIRONMENT]))

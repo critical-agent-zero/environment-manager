@@ -162,7 +162,7 @@ describe('rotate: what --service, --secret and --mode select', () => {
 
   describe('--apply', () => {
     it('--secret rotates only that secret and resets no database password', () => {
-      const { code, out } = run(['rotate', 'production', '--apply', '--skip-sync', '--secret', 'session-secret'], 'x')
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes', '--skip-sync', '--secret', 'session-secret'], 'x')
       expect(code).toBe(0)
       expect(summary(out)).toEqual(['session-secret ok'])
       const made = recordedCalls().filter((c) => !c.startsWith('gh auth token'))
@@ -172,7 +172,7 @@ describe('rotate: what --service, --secret and --mode select', () => {
     })
 
     it('--service rotates only that database and no secret', () => {
-      const { code, out } = run(['rotate', 'production', '--apply', '--skip-sync', '--service', 'main'], 'x')
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes', '--skip-sync', '--service', 'main'], 'x')
       expect(code).toBe(0)
       expect(summary(out)).toEqual(['main ok'])
       const made = recordedCalls().filter((c) => !c.startsWith('gh auth token'))
@@ -184,7 +184,7 @@ describe('rotate: what --service, --secret and --mode select', () => {
     })
 
     it('both flags rotate only those two', () => {
-      const { code, out } = run(['rotate', 'production', '--apply', '--skip-sync', '--service', 'analytics', '--secret', 'api-key'], 'x')
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes', '--skip-sync', '--service', 'analytics', '--secret', 'api-key'], 'x')
       expect(code).toBe(0)
       expect(summary(out)).toEqual(['analytics ok', 'api-key ok'])
       const made = recordedCalls().filter((c) => !c.startsWith('gh auth token'))
@@ -204,7 +204,7 @@ describe('rotate: what --service, --secret and --mode select', () => {
     }
 
     it('without a name flag rotates everything, as before', () => {
-      const { code, out } = run(['rotate', 'production', '--apply', '--skip-sync'], 'x')
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes', '--skip-sync'], 'x')
       expect(code).toBe(0)
       expect(summary(out)).toEqual(['main ok', 'analytics ok', 'session-secret ok', 'api-key ok'])
       expect(touched()).toEqual({
@@ -214,21 +214,21 @@ describe('rotate: what --service, --secret and --mode select', () => {
     })
 
     it('--mode db rotates every database and no secret, as before', () => {
-      const { code, out } = run(['rotate', 'production', '--apply', '--skip-sync', '--mode', 'db'], 'x')
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes', '--skip-sync', '--mode', 'db'], 'x')
       expect(code).toBe(0)
       expect(summary(out)).toEqual(['main ok', 'analytics ok'])
       expect(touched()).toEqual({ items: ['main-item', 'analytics-item'], projects: ['proj-main', 'proj-analytics'] })
     })
 
     it('--mode secrets rotates every secret and no database, as before', () => {
-      const { code, out } = run(['rotate', 'production', '--apply', '--skip-sync', '--mode', 'secrets'], 'x')
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes', '--skip-sync', '--mode', 'secrets'], 'x')
       expect(code).toBe(0)
       expect(summary(out)).toEqual(['session-secret ok', 'api-key ok'])
       expect(touched()).toEqual({ items: ['session-item', 'api-item'], projects: [] })
     })
 
     it('a --mode of the same kind as the name flag changes nothing', () => {
-      const { code, out } = run(['rotate', 'production', '--apply', '--skip-sync', '--mode', 'secrets', '--secret', 'api-key'], 'x')
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes', '--skip-sync', '--mode', 'secrets', '--secret', 'api-key'], 'x')
       expect(code).toBe(0)
       expect(summary(out)).toEqual(['api-key ok'])
       expect(touched()).toEqual({ items: ['api-item'], projects: [] })
@@ -298,7 +298,7 @@ describe('rotate: what --service, --secret and --mode select', () => {
 
     it('a named secret that is not due gives "nothing due", though the databases are due', () => {
       writeFileSync(state, JSON.stringify({ lastRotated: { 'production/session-secret': recent() } }))
-      const { code, out } = run(['rotate', 'production', '--due', '--apply', '--secret', 'session-secret'])
+      const { code, out } = run(['rotate', 'production', '--due', '--apply', '--yes', '--secret', 'session-secret'])
       expect(code).toBe(0)
       expect(out).toContain('nothing due for rotation in production')
       expect(recordedCalls()).toEqual([])
@@ -306,7 +306,7 @@ describe('rotate: what --service, --secret and --mode select', () => {
 
     it('a named database that is not due gives "nothing due", though the secrets are due', () => {
       writeFileSync(state, JSON.stringify({ lastRotated: { 'production/main': recent() } }))
-      const { code, out } = run(['rotate', 'production', '--due', '--apply', '--service', 'main'])
+      const { code, out } = run(['rotate', 'production', '--due', '--apply', '--yes', '--service', 'main'])
       expect(code).toBe(0)
       expect(out).toContain('nothing due for rotation in production')
       expect(recordedCalls()).toEqual([])

@@ -2,7 +2,10 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { scheduleLabel, buildLaunchAgentPlist, scheduledCommand, snapshotConfig, configDrift } from './schedule.js'
+import {
+  scheduleLabel, buildLaunchAgentPlist, scheduledCommand, snapshotConfig, configDrift,
+  installSchedule, scheduleStatus, uninstallSchedule, unsupportedPlatformMessage,
+} from './schedule.js'
 
 describe('scheduleLabel', () => {
   it('derives a launchd label from the repo directory and environment', () => {
@@ -14,8 +17,37 @@ describe('scheduleLabel', () => {
 describe('scheduledCommand', () => {
   it('runs the installed copy with node, rotating only what is due, and notifies', () => {
     expect(scheduledCommand('/opt/node/bin/node', '/data/runtime/cli.js', 'production')).toEqual([
-      '/opt/node/bin/node', '/data/runtime/cli.js', 'rotate', 'production', '--due', '--apply', '--notify',
+      '/opt/node/bin/node', '/data/runtime/cli.js', 'rotate', 'production', '--due', '--apply', '--notify', '--yes',
     ])
+  })
+
+  it('passes --yes: the job has no terminal, and rotate --apply rotates nothing there without it', () => {
+    expect(scheduledCommand('node', 'cli.js', 'preview').slice(2)).toEqual(['rotate', 'preview', '--due', '--apply', '--notify', '--yes'])
+  })
+
+  it('is what the LaunchAgent runs', () => {
+    const plist = buildLaunchAgentPlist({
+      label: 'com.critical-labs.environment-manager.repo.production',
+      programArguments: scheduledCommand('/opt/node/bin/node', '/data/runtime/cli.js', 'production'),
+      workingDirectory: '/data/config',
+      environment: {},
+      logPath: '/data/repo.production.log',
+      hour: 10,
+    })
+    expect(plist).toMatch(/<string>--apply<\/string>\s*<string>--notify<\/string>\s*<string>--yes<\/string>\s*<\/array>/)
+  })
+})
+
+describe('on a system without launchd', () => {
+  it('the hint for cron or CI shows the command with --yes', () => {
+    expect(unsupportedPlatformMessage()).toContain('`environment-manager rotate <env> --due --apply --yes`')
+  })
+
+  // On macOS these would act on the real LaunchAgents: only where they refuse.
+  it.runIf(process.platform !== 'darwin')('install, uninstall and status refuse with that hint', async () => {
+    await expect(installSchedule('/repo', 'production')).rejects.toThrow(unsupportedPlatformMessage())
+    await expect(uninstallSchedule('/repo', 'production')).rejects.toThrow(unsupportedPlatformMessage())
+    await expect(scheduleStatus('/repo', 'production')).rejects.toThrow(unsupportedPlatformMessage())
   })
 })
 

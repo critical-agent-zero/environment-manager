@@ -23,7 +23,8 @@ export function scheduleLabel(repoRoot: string, env: string): string {
 }
 
 export function scheduledCommand(nodePath: string, cliPath: string, env: string): string[] {
-  return [nodePath, cliPath, 'rotate', env, '--due', '--apply', '--notify']
+  // --yes: the job has no terminal, and `rotate --apply` rotates nothing there without it.
+  return [nodePath, cliPath, 'rotate', env, '--due', '--apply', '--notify', '--yes']
 }
 
 function sha256(path: string): string {
@@ -153,9 +154,14 @@ function domain(): string {
   return `gui/${process.getuid?.() ?? execFileSync('id', ['-u'], { encoding: 'utf-8' }).trim()}`
 }
 
+/** What `schedule` says on a system without launchd: the command to run from cron or CI instead. */
+export function unsupportedPlatformMessage(): string {
+  return 'schedule uses launchd and is macOS-only; elsewhere, run `environment-manager rotate <env> --due --apply --yes` from cron or CI'
+}
+
 function assertMacOS(): void {
   if (process.platform !== 'darwin') {
-    throw new Error('schedule uses launchd and is macOS-only; elsewhere, run `environment-manager rotate <env> --due --apply` from cron or CI')
+    throw new Error(unsupportedPlatformMessage())
   }
 }
 

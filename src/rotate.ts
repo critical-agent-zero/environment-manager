@@ -53,6 +53,16 @@ export async function rotateDatabase(
 // rotateSecret
 // ---------------------------------------------------------------------------
 
+/**
+ * Whether `rotateSecret` acts on this secret in `env`, where it otherwise
+ * leaves it out or reports it as skipped: the secret lists the environment,
+ * is not `external` and does not set `skipRotation`. `rotate --due` and the
+ * list `rotate --apply` shows before it asks count only these.
+ */
+export function rotatesSecret(secret: SecretRotationConfig, env: string): boolean {
+  return secret.environments.includes(env) && secret.type !== 'external' && !secret.skipRotation
+}
+
 export async function rotateSecret(
   secret: SecretRotationConfig,
   env: string,

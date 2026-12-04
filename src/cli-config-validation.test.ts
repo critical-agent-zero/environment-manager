@@ -220,7 +220,7 @@ ${keys}
     })
 
     it('rotate --apply', () => {
-      const { code, out } = run(['rotate', 'production', '--apply', '--skip-sync'])
+      const { code, out } = run(['rotate', 'production', '--apply', '--yes', '--skip-sync'])
       expect(code).toBe(0)
       expect(out).toMatch(/^\+ main\/production\s+ok/m)
       expect(out).toMatch(/^\+ session-secret\/production\s+ok/m)

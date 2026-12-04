@@ -54,9 +54,19 @@ describe('rotate --due and record', () => {
     writeFileSync(join(repo, 'state.json'), JSON.stringify({
       lastRotated: { 'production/session-secret': new Date().toISOString() },
     }))
-    const { code, out } = run(repo, ['rotate', 'production', '--due', '--apply'])
+    const { code, out } = run(repo, ['rotate', 'production', '--due', '--apply', '--yes'])
     expect(code).toBe(0)
     expect(out).toContain('nothing due for rotation in production')
+  })
+
+  it('with nothing due and no --yes, away from a terminal, exits 1 without resolving credentials', () => {
+    writeFileSync(join(repo, 'state.json'), JSON.stringify({
+      lastRotated: { 'production/session-secret': new Date().toISOString() },
+    }))
+    const { code, out } = run(repo, ['rotate', 'production', '--due', '--apply'])
+    expect(code).toBe(1)
+    expect(out).toContain('nothing due for rotation in production')
+    expect(out).toContain('Add --yes to rotate without the question.')
   })
 
   it('never selects external secrets, but warns that they are stale', () => {

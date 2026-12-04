@@ -141,13 +141,27 @@ secrets:
 
 ```sh
 npx environment-manager rotate production                                  # preview
-npx environment-manager rotate production --apply                          # rotate everything rotatable
+npx environment-manager rotate production --apply                          # rotate everything rotatable, after asking
 npx environment-manager rotate production --apply --secret session-secret  # rotate only that secret
+npx environment-manager rotate production --apply --yes                    # rotate without asking: for cron, CI and scripts
 ```
+
+`rotate --apply` first lists what it is about to rotate, then asks:
+
+```
+About to rotate in production:
+  main            database, Neon branch br-production-id: the current password of app_user stops working
+  session-secret  secret (random)
+Rotate 2 item(s) in production? [y/N]
+```
+
+Only `y` or `Y` goes ahead. Any other answer, `yes` and Enter alone included, rotates nothing and exits 1, and so do Ctrl-C and Ctrl-D. The list has every [database](#neon-databases) that would get a new password, with its branch, and every secret that would get a new value; what the rotation skips is not in it. The list and the question come before any credential is read, so a "no" contacts none of 1Password, Neon or GitHub.
+
+`--yes` skips the question. It is required when the command is not run from a terminal, such as from cron, CI, a script or a pipe, where nobody can be asked: without it, `rotate --apply` prints the list, rotates nothing and exits 1. That holds with nothing selected or nothing due as well, so a scheduled command that lacks `--yes` fails on its first run and not on the first day something is due. A preview needs no `--yes`, and `sync --apply`, which only copies what 1Password holds, does not ask.
 
 `--secret <name>` and `--service <name>` select only what they name: `--secret` rotates that secret and no [database](#neon-databases), `--service` that database and no secret, and the two together exactly those two. Without either, `rotate` selects every secret and every database; `--mode secrets` or `--mode db` keeps it to one kind. A name that `rotation.yaml` does not define is an error, and nothing is rotated. Of what is selected, a secret is rotated only if it lists the [environment](#environments), and a database only if it has a branch for it.
 
-A rotation writes the new value to 1Password first, then pushes the secrets it rotated to GitHub and updates any OIDC databases, so they change in the same step. A rotated `op-service-account` token is also written to its Claude Code settings file when the entry names one, except in a scheduled run. [Claude Code MCP servers](#claude-code-mcp-servers) are only updated by `sync --apply`. Anything else that reads the secret, such as a `.env` file on a server, picks up the new value the next time you render it.
+A rotation writes the new value to 1Password first, then pushes the secrets it rotated to GitHub and updates any OIDC databases, so they change in the same step. A rotated `op-service-account` token is also written to its Claude Code settings file when the entry names one, except in a scheduled run. [Claude Code MCP servers](#claude-code-mcp-servers) are only updated by `sync --apply`. Anything else that reads the secret, such as a `.env` file on a server, picks up the new value the next time you render it. For a database password that cannot wait: see [Neon databases](#neon-databases).
 
 `rotationIntervalDays` says how often a secret or a database password should change. `rotate --due` rotates only the secrets and databases that are overdue. Combined with `--secret`, `--service` or `--mode`, it rotates what is both selected and overdue: `rotate production --due --secret session-secret` reports "nothing due" when that secret is not yet due, even if a database is. For secrets you rotate by hand, run `npx environment-manager record production deploy-key` afterwards to restart the clock; `sync` and `rotate` warn about any that are overdue.
 
@@ -163,7 +177,7 @@ npx environment-manager schedule status production
 npx environment-manager schedule uninstall production
 ```
 
-`install` adds a LaunchAgent that runs `rotate production --due --apply --notify` when you log in and every day at 10:00 (change it with `--hour`). On a day with nothing due it exits without contacting 1Password. Otherwise it rotates what is due and shows a notification with the result. Logs are in `~/Library/Logs/environment-manager/`.
+`install` adds a LaunchAgent that runs `rotate production --due --apply --notify --yes` when you log in and every day at 10:00 (change it with `--hour`). The job has no terminal to [ask](#rotate-secrets) in, which is why its command has `--yes`. On a day with nothing due it exits without contacting 1Password. Otherwise it rotates what is due and shows a notification with the result. Logs are in `~/Library/Logs/environment-manager/`.
 
 The agent does not run from your repository. `install` copies two things into `~/Library/Application Support/environment-manager/`:
 
@@ -174,7 +188,7 @@ The agent uses only those copies, so pulling a commit or checking out a branch n
 
 A scheduled rotation of an `op-service-account` secret cannot update the settings file in your repository. Run `npx environment-manager sync production --apply` there afterwards; the notification reminds you. An entry without `settingsLocalPath` has no settings file, and needs no sync afterwards.
 
-On other systems, run `npx environment-manager rotate production --due --apply` from cron or a CI schedule.
+On other systems, run `npx environment-manager rotate production --due --apply --yes` from cron or a CI schedule. `--yes` is needed there: without a terminal, `rotate --apply` [rotates nothing](#rotate-secrets) and exits 1.
 
 ## Treat the configuration as code
 
@@ -327,6 +341,8 @@ A database is rotated only in an [environment](#environments) it has a branch fo
 ```
 
 The new connection string goes to the `onePassword` field, and for `preview` to that field with `_preview` appended. Only `preview` has a field of its own, so every other environment of a database must use the same branch, as `live` and `staging` do above. `rotation.yaml` is refused when two environments with different branches would write to the same field. That includes `production` and `preview` when the field is written with `_preview` already, because such a field is used as it is.
+
+**A running service cannot reconnect until it has the new connection string.** Rotating a database resets the password of `roleName` on that branch. Neon accepts the old password only until the reset finishes, and drops the connections that are open. The new connection string is in 1Password as soon as the rotation is done, but nothing that already runs has it: render the `.env` of each service that uses the database again and restart it right after the rotation, and expect failed connections until then. This is why `rotate --apply` names each database and its branch and [asks](#rotate-secrets) before it resets anything.
 
 `rotate production --service main` rotates only that database, and no secret. Without `--service` or `--secret`, `--mode db` rotates every database and no secret, `--mode secrets` every secret and no database, and `--mode all`, the default, both. Any other `--mode` value is an error, and so is a name flag of the kind `--mode` leaves out, such as `--mode db --secret session-secret`.
 
@@ -538,7 +554,7 @@ To report a security problem that is not listed here, do not open a public issue
 | `render <name>` | Writes a `.env` file from `<name>.manifest.yaml`. |
 | `verify <env>` | Compares GitHub Actions secrets with 1Password. |
 | `sync <env>` | Pushes 1Password values to GitHub, OIDC databases, and Claude Code (MCP servers and a service account's settings file). Preview unless `--apply`. |
-| `rotate <env>` | Rotates secrets and databases. Preview unless `--apply`. |
+| `rotate <env>` | Rotates secrets and databases. Preview unless `--apply`, which lists what it will rotate and asks first; `--yes` skips the question and is required away from a terminal. |
 | `record <env> <name>` | Records a rotation you did by hand. |
 | `schedule install\|status\|uninstall <env>` | Manages scheduled rotation on macOS. |
 

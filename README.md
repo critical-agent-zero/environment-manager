@@ -271,6 +271,8 @@ The repository has GitHub's push protection on, so a push that contains a secret
 
 The publish workflow stages the release on npm, where a maintainer approves it, and creates a GitHub release with the same notes.
 
+The job that stages the release runs in the GitHub environment `npm-publish`. That environment's only deployment rule is tags matching `v*`, so GitHub refuses a job that names it from a branch, and a secret stored in it reaches only a workflow run on a `v*` tag. `NPM_TOKEN`, the token the job stages with, belongs there and nowhere else: as a repository or organization secret it could be read by a workflow run on any branch (see [Environment secrets](#environment-secrets)). The rule is only as strong as the limit on who can push a `v*` tag, because such a run uses the workflow file of the tagged commit.
+
 ## License
 
 MIT

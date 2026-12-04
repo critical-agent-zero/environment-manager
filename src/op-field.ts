@@ -13,6 +13,18 @@ export function resolveOpField(field: string, env: string): string {
 }
 
 /**
+ * Throws for a value that would start a positional argument of an `op`
+ * command with `-`: op would read it as an option, not as the item or the
+ * name it is meant to be. Validation refuses such a rotation.yaml; this
+ * covers a caller that skipped it. `what` names the value in the error.
+ */
+export function assertOpArgument(value: string, what: string): void {
+  if (String(value).startsWith('-')) {
+    throw new Error(`${what} ${JSON.stringify(value)} starts with "-": op would read it as an option`)
+  }
+}
+
+/**
  * Read a field from a 1Password item.
  *
  * When a vault is known (the OP_VAULT environment variable, set directly or
@@ -34,6 +46,7 @@ export async function readOpItemField(itemId: string, field: string): Promise<st
     const { stdout } = await execFileAsync('op', ['read', `op://${vault}/${itemId}/${pathSegments}`])
     return stdout.trim()
   }
+  assertOpArgument(itemId, '1Password item')
   const label = field.includes('.') ? field.split('.').pop()! : field
   const { stdout } = await execFileAsync('op', ['item', 'get', itemId, '--fields', `label=${label}`, '--reveal'])
   return stdout.trim()

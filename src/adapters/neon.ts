@@ -1,7 +1,9 @@
 import type { DatabaseProvider } from '../types.js'
+import { pathSegment } from './path-segment.js'
 
 const BASE_URL = 'https://console.neon.tech/api/v2'
 
+/** The project, branch and role are each one encoded path segment; see `pathSegment`. */
 export class NeonDatabaseProvider implements DatabaseProvider {
   constructor(private readonly apiKey: string) {}
 
@@ -31,7 +33,7 @@ export class NeonDatabaseProvider implements DatabaseProvider {
     roleName: string,
   ): Promise<string> {
     const body = await this.request(
-      `${BASE_URL}/projects/${projectId}/branches/${branchId}/roles/${roleName}/reset_password`,
+      `${BASE_URL}/projects/${pathSegment(projectId, 'Neon project id')}/branches/${pathSegment(branchId, 'Neon branch id')}/roles/${pathSegment(roleName, 'Neon role name')}/reset_password`,
       { method: 'POST' },
     ) as { role: { password: string } }
 
@@ -51,7 +53,7 @@ export class NeonDatabaseProvider implements DatabaseProvider {
     })
 
     const body = await this.request(
-      `${BASE_URL}/projects/${projectId}/connection_uri?${params.toString()}`,
+      `${BASE_URL}/projects/${pathSegment(projectId, 'Neon project id')}/connection_uri?${params.toString()}`,
       { method: 'GET' },
     ) as { uri: string }
 

@@ -3,7 +3,8 @@ import type { DatabaseRotationConfig, RotationConfig, SecretRotationConfig } fro
 /** The two environments every rotation.yaml has, whatever it lists. */
 const BUILT_IN = ['production', 'preview']
 
-function isMapping(value: unknown): value is Record<string, unknown> {
+/** A YAML mapping: an object that is not a list. */
+export function isMapping(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 

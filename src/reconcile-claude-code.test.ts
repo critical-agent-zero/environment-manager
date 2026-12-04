@@ -259,6 +259,33 @@ describe('reconcileClaudeCode', () => {
     expect(mode(claudeJson)).toBe(0o600)
   })
 
+  it.each(['__proto__', 'constructor', 'toString'])('reports the server name %j as not in the file, and sets nothing on a shared object', async (name) => {
+    seed({ mcpServers: { 'my-server': {} }, projects: { '/repo': { mcpServers: {} } } })
+    const before = readFileSync(claudeJson, 'utf-8')
+    const secret = makeSecret({ claudeCode: [{ mcpServer: name, envVar: 'API_KEY' }] })
+
+    const results = await reconcileClaudeCode([secret], 'production', async () => VALUE, claudeJson)
+
+    expect(results).toHaveLength(1)
+    expect(results[0]).toMatchObject({ mcpServer: name, target: 'API_KEY', status: 'error' })
+    expect(results[0].error).toContain(`MCP server "${name}" not found`)
+    expect(({} as Record<string, unknown>).env).toBeUndefined()
+    expect((Object as unknown as Record<string, unknown>).env).toBeUndefined()
+    expect(readFileSync(claudeJson, 'utf-8')).toBe(before)
+    expect(mode(claudeJson)).toBe(0o644)
+  })
+
+  it('finds a server the file itself names __proto__', async () => {
+    writeFileSync(claudeJson, '{ "mcpServers": { "__proto__": { "env": {} } } }', 'utf-8')
+
+    const results = await reconcileClaudeCode(
+      [makeSecret({ claudeCode: [{ mcpServer: '__proto__', envVar: 'API_KEY' }] })], 'production', async () => VALUE, claudeJson,
+    )
+
+    expect(results).toEqual([{ mcpServer: '__proto__', target: 'env.API_KEY', status: 'updated' }])
+    expect(({} as Record<string, unknown>).env).toBeUndefined()
+  })
+
   it('reports a mapping that names neither envVar nor header and writes nothing', async () => {
     seed({ mcpServers: { 'my-server': {} } })
     const before = readFileSync(claudeJson, 'utf-8')

@@ -50,13 +50,26 @@ function writeClaudeJson(path: string, label: string, data: ClaudeJson): void {
   }
 }
 
+/**
+ * The server of that name among `servers`, if the file defines one. Only a
+ * key of the file itself counts: a name such as `__proto__` or `constructor`
+ * must not find what every object inherits, or the value would be set on
+ * that shared object instead of in the file.
+ */
+function ownServer(servers: Record<string, McpServerEntry> | undefined, serverName: string): McpServerEntry | undefined {
+  if (typeof servers !== 'object' || servers === null || !Object.hasOwn(servers, serverName)) return undefined
+  return servers[serverName] || undefined
+}
+
 function findMcpServer(claudeJson: ClaudeJson, serverName: string): McpServerEntry | undefined {
   // Check top-level mcpServers first
-  if (claudeJson.mcpServers?.[serverName]) return claudeJson.mcpServers[serverName]
+  const topLevel = ownServer(claudeJson.mcpServers, serverName)
+  if (topLevel) return topLevel
   // Check all project-level mcpServers
   if (claudeJson.projects) {
     for (const project of Object.values(claudeJson.projects)) {
-      if (project.mcpServers?.[serverName]) return project.mcpServers[serverName]
+      const server = ownServer(project.mcpServers, serverName)
+      if (server) return server
     }
   }
   return undefined

@@ -84,4 +84,51 @@ describe('NeonDatabaseProvider', () => {
       ).rejects.toThrow('Neon API error (404): Project not found')
     })
   })
+  describe('an identifier cannot leave its own path segment', () => {
+    const HOSTILE = ['other/project', '../../users/me', 'x/../../y', 'x?cursor=1', 'x#y', '%2e%2e', '..%2f..']
+
+    function requestUrl(): URL {
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      const url = new URL(String(mockFetch.mock.calls[0][0]))
+      expect(url.origin).toBe('https://console.neon.tech')
+      expect(url.hash).toBe('')
+      return url
+    }
+
+    const segments = (url: URL): string[] => url.pathname.split('/').slice(1).map(decodeURIComponent)
+
+    it.each(HOSTILE)('resetRolePassword with %j as the project, the branch and the role', async (value) => {
+      mockFetch.mockResolvedValueOnce(okJson({ role: { password: 'new-password-123' } }))
+
+      await provider.resetRolePassword(value, value, value)
+
+      const url = requestUrl()
+      expect(segments(url)).toEqual(['api', 'v2', 'projects', value, 'branches', value, 'roles', value, 'reset_password'])
+      expect(url.search).toBe('')
+    })
+
+    it.each(HOSTILE)('getConnectionUri with %j as the project, the branch and the role', async (value) => {
+      mockFetch.mockResolvedValueOnce(okJson({ uri: 'postgresql://app_user:pw@db.example.test/neondb' }))
+
+      await provider.getConnectionUri(value, value, value)
+
+      const url = requestUrl()
+      expect(segments(url)).toEqual(['api', 'v2', 'projects', value, 'connection_uri'])
+      expect([...url.searchParams]).toEqual([
+        ['branch_id', value],
+        ['role_name', value],
+        ['database_name', 'neondb'],
+        ['pooled', 'false'],
+      ])
+    })
+
+    it.each(['.', '..', ''])('%j, which no encoding keeps in place, is refused before any request', async (name) => {
+      const quoted = JSON.stringify(name)
+      await expect(provider.resetRolePassword(name, 'br-1', 'app_user')).rejects.toThrow(`Neon project id ${quoted} cannot be part of a URL path`)
+      await expect(provider.resetRolePassword('proj-1', name, 'app_user')).rejects.toThrow(`Neon branch id ${quoted} cannot be part of a URL path`)
+      await expect(provider.resetRolePassword('proj-1', 'br-1', name)).rejects.toThrow(`Neon role name ${quoted} cannot be part of a URL path`)
+      await expect(provider.getConnectionUri(name, 'br-1', 'app_user')).rejects.toThrow(`Neon project id ${quoted} cannot be part of a URL path`)
+      expect(mockFetch).not.toHaveBeenCalled()
+    })
+  })
 })

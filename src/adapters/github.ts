@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module'
 import type { CISecretStore } from '../types.js'
+import { pathSegment } from './path-segment.js'
 
 const require = createRequire(import.meta.url)
 const sodium = require('libsodium-wrappers')
@@ -13,6 +14,10 @@ const GITHUB_API = 'https://api.github.com'
  * written at repository level. The environment must already exist: it is
  * looked up first and never created, since its branch rules and reviewers are
  * the repository owner's to set.
+ *
+ * Every identifier is one encoded path segment (see `pathSegment`), and all
+ * of a call's segments are built before its first request, so a name that
+ * cannot be one sends nothing.
  */
 export class GitHubCISecretStore implements CISecretStore {
   private knownEnvironments = new Set<string>()
@@ -20,8 +25,9 @@ export class GitHubCISecretStore implements CISecretStore {
   constructor(private token: string) {}
 
   private async base(owner: string, repo: string, environment?: string): Promise<string> {
-    if (environment === undefined) return `${GITHUB_API}/repos/${owner}/${repo}/actions`
-    const url = `${GITHUB_API}/repos/${owner}/${repo}/environments/${encodeURIComponent(environment)}`
+    const repository = `${GITHUB_API}/repos/${pathSegment(owner, 'GitHub owner')}/${pathSegment(repo, 'GitHub repository')}`
+    if (environment === undefined) return `${repository}/actions`
+    const url = `${repository}/environments/${pathSegment(environment, 'GitHub environment')}`
     const key = `${owner}/${repo}\n${environment}`
     if (!this.knownEnvironments.has(key)) {
       const res = await this.requestRaw(url, 'GET')
@@ -64,6 +70,7 @@ export class GitHubCISecretStore implements CISecretStore {
   }
 
   async upsertSecret(owner: string, repo: string, secretName: string, value: string, environment?: string): Promise<void> {
+    const secret = pathSegment(secretName, 'GitHub secret name')
     const base = await this.base(owner, repo, environment)
     const keyRes = await this.request(`${base}/secrets/public-key`, 'GET')
     const { key, key_id } = await keyRes.json()
@@ -75,17 +82,18 @@ export class GitHubCISecretStore implements CISecretStore {
     const encryptedValue = sodium.to_base64(encrypted, sodium.base64_variants.ORIGINAL)
 
     await this.request(
-      `${base}/secrets/${secretName}`,
+      `${base}/secrets/${secret}`,
       'PUT',
       { encrypted_value: encryptedValue, key_id },
     )
   }
 
   async upsertFingerprint(owner: string, repo: string, secretName: string, fingerprint: string, environment?: string): Promise<void> {
-    const base = await this.base(owner, repo, environment)
     const varName = `${secretName}__FINGERPRINT`
+    const variable = pathSegment(varName, 'GitHub variable name')
+    const base = await this.base(owner, repo, environment)
     const patchRes = await this.requestRaw(
-      `${base}/variables/${varName}`,
+      `${base}/variables/${variable}`,
       'PATCH',
       { value: fingerprint },
     )
@@ -106,10 +114,11 @@ export class GitHubCISecretStore implements CISecretStore {
   }
 
   async getFingerprint(owner: string, repo: string, secretName: string, environment?: string): Promise<string | null> {
-    const base = await this.base(owner, repo, environment)
     const varName = `${secretName}__FINGERPRINT`
+    const variable = pathSegment(varName, 'GitHub variable name')
+    const base = await this.base(owner, repo, environment)
     const res = await this.requestRaw(
-      `${base}/variables/${varName}`,
+      `${base}/variables/${variable}`,
       'GET',
     )
 

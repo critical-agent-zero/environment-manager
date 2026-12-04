@@ -288,7 +288,7 @@ describe('rotateSecret', () => {
     const secret: SecretRotationConfig = {
       name: 'JWT_SECRET',
       type: 'random',
-      byteLength: 8,
+      byteLength: 16,
       onePassword: { itemId: 'op-jwt', field: 'password' },
       environments: ['production'],
     }
@@ -313,7 +313,7 @@ describe('rotateSecret', () => {
     const secret: SecretRotationConfig = {
       name: 'MY_SECRET',
       type: 'random',
-      byteLength: 8,
+      byteLength: 16,
       onePassword: { itemId: 'op-item', field: 'my_secret' },
       environments: ['preview'],
     }
@@ -409,7 +409,7 @@ describe('rotateSecret', () => {
     const secret: SecretRotationConfig = {
       name: 'IDP_CLIENT_SECRET',
       type: 'idp-client',
-      byteLength: 8,
+      byteLength: 16,
       oidcClientId: 'client-123',
       idpDatabase: 'idp',
       onePassword: { itemId: 'op-idp-client', field: 'secret' },
@@ -455,7 +455,7 @@ describe('rotateSecret', () => {
     const secret: SecretRotationConfig = {
       name: 'DEPLOY_KEY',
       type: 'random',
-      byteLength: 8,
+      byteLength: 16,
       github: [{ owner: 'myorg', repo: 'myrepo', secretName: 'DEPLOY_KEY' }],
       environments: ['production'],
     }
@@ -487,7 +487,7 @@ describe('rotateSecret', () => {
     const secret: SecretRotationConfig = {
       name: 'BYPASS_SECRET',
       type: 'random',
-      byteLength: 8,
+      byteLength: 16,
       format: 'alphanumeric',
       onePassword: { itemId: 'op-bypass', field: 'bypass' },
       environments: ['production'],
@@ -498,7 +498,7 @@ describe('rotateSecret', () => {
     // The value written to 1Password should only contain a-zA-Z0-9
     const writtenValue = vi.mocked(adapters.secrets.write).mock.calls[0][2]
     expect(writtenValue).toMatch(/^[a-zA-Z0-9]+$/)
-    expect(writtenValue).toHaveLength(8)
+    expect(writtenValue).toHaveLength(16)
   })
 
   it('aborts rotation when 1Password write fails', async () => {
@@ -509,7 +509,7 @@ describe('rotateSecret', () => {
     const secret: SecretRotationConfig = {
       name: 'JWT_SECRET',
       type: 'random',
-      byteLength: 8,
+      byteLength: 16,
       onePassword: { itemId: 'op-jwt', field: 'password' },
       environments: ['production'],
     }
@@ -525,7 +525,7 @@ describe('rotateSecret', () => {
     const secret: SecretRotationConfig = {
       name: 'JWT_SECRET',
       type: 'random',
-      byteLength: 8,
+      byteLength: 16,
       onePassword: { itemId: 'op-jwt', field: 'password' },
       environments: ['production'],
     }
@@ -550,7 +550,6 @@ describe('rotateSecret', () => {
         vault: 'TestVault',
         permissions: 'read_items,write_items',
         expiresIn: '90d',
-        settingsLocalPath: '.claude/settings.local.json',
         githubSecretName: 'OP_SERVICE_ACCOUNT_TOKEN',
         githubRepo: 'test/repo',
       },
@@ -706,6 +705,31 @@ describe('rotateSecret', () => {
     }, 'production', adapters, false)
     expect(adapters.secrets.write).toHaveBeenCalledWith('op-item', 'op_token', 'ops_x')
     expect(results[0].status).toBe('ok')
+  })
+
+  it('op-service-account: an accountName that op would read as an option creates nothing', async () => {
+    const { execFile } = await import('node:child_process')
+    const { rotateSecret } = await import('./rotate.js')
+    const results = await rotateSecret({
+      name: 'op-sa-token',
+      type: 'op-service-account',
+      opServiceAccount: {
+        accountName: '--raw', vault: 'V', permissions: 'read_items', expiresIn: '90d',
+        // No settingsLocalPath: should the check ever be missing, this test must not write a file.
+        githubSecretName: 'T', githubRepo: 'o/r',
+      },
+      onePassword: { itemId: 'op-item', field: 'op_token' },
+      environments: ['production'],
+    }, 'production', adapters, false)
+
+    expect(results).toEqual([{
+      name: 'op-sa-token',
+      env: 'production',
+      status: 'error',
+      error: 'opServiceAccount.accountName "--raw" starts with "-": op would read it as an option',
+    }])
+    expect(vi.mocked(execFile)).not.toHaveBeenCalled()
+    expect(adapters.secrets.write).not.toHaveBeenCalled()
   })
 
   it('github-pat: errors, since GitHub has no API to create fine-grained PATs', async () => {

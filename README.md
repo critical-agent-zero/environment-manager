@@ -169,7 +169,7 @@ The agent does not run from your repository. `install` copies two things into `~
 - this release of the package, downloaded from the public npm registry and checked against the registry's integrity hash, with no install scripts;
 - your `rotation.yaml` as it is now.
 
-The agent uses only those copies, so pulling a commit or checking out a branch never changes what it does, and it works even when the repository is in a folder macOS keeps background jobs out of, such as `~/Documents`. After you change `rotation.yaml` or upgrade the package, run `schedule install` again. `schedule status` tells you when the repository's `rotation.yaml` no longer matches the copy.
+The agent uses only those copies, so pulling a commit or checking out a branch never changes what it does, and it works even when the repository is in a folder macOS keeps background jobs out of, such as `~/Documents`. After you change `rotation.yaml` or upgrade the package, run `schedule install` again. `schedule status` tells you when the repository's `rotation.yaml` no longer matches the copy. `install` refuses a `rotation.yaml` that is [not valid](#rules-for-rotationyaml) before it copies it.
 
 A scheduled rotation of an `op-service-account` secret cannot update the settings file in your repository. Run `npx environment-manager sync production --apply` there afterwards; the notification reminds you.
 
@@ -178,6 +178,60 @@ On other systems, run `npx environment-manager rotate production --due --apply` 
 ## Treat the configuration as code
 
 `rotation.yaml` decides where your secrets go, and the tool acts with your 1Password, GitHub, and Claude Code access. A malicious change to it could send secrets to someone else's repository. Review changes to `.environment-manager/` like code, and read the diff before re-running `schedule install`.
+
+The tool refuses a `rotation.yaml` whose values cannot be what they claim to be; see [Rules for rotation.yaml](#rules-for-rotationyaml). It cannot tell your repository from someone else's: that is still for the review.
+
+## Rules for rotation.yaml
+
+`sync`, `verify`, `rotate`, `record`, `schedule install` and `schedule status` check `rotation.yaml` before they do anything else. A file that breaks a rule is refused: the command lists every problem, naming the entry and the key, and exits 1 before it calls 1Password, GitHub or Neon, and before it writes a file.
+
+```
+Rotation failed: config validation failed:
+  x secret "session-secret": environments must be a list of environment names
+  x secret "deploy-key": github[0].repo "../other-app" may only contain letters, digits, ".", "_" and "-", and cannot be "." or ".."
+```
+
+An entry is named as it is in the file, `secret "deploy-key"` or `database "main"`, or by its position (`secrets[2]`, counting from 0) when it has no name. `github[0]` is the first target of its `github` list.
+
+The file is a mapping, and its `databases` and `secrets` are lists. Each entry needs these keys:
+
+| entry | key | rule |
+| --- | --- | --- |
+| secret | `name` | Required. No control characters, such as a tab, a line break or an escape sequence: the commands print the name as it is. Spaces and punctuation are fine. |
+| secret | `type` | Required: one of the [types](#rotate-secrets). |
+| secret | `environments` | Required: a list of [environment](#environments) names. An empty list is allowed; the secret then belongs to no environment. |
+| secret | `byteLength` | Optional: a whole number, 16 or more. It is how many random bytes `rotate` generates for a `random` or an `idp-client` secret, or how many characters with `format: alphanumeric`; without it, 32. |
+| secret | `oidcClientId` and `idpDatabase` | Required on an `idp-client` secret: the id of its client, with no control characters, and the name of one of the `databases`; see [OIDC client secrets](#oidc-client-secrets). |
+| secret | `onePassword` | Optional. When it is there, it needs `itemId` and `field`. |
+| secret | `github` | Optional: a list of targets, each with `owner`, `repo` and `secretName`. |
+| secret | `claudeCode` | Optional: a list of mappings; see [Claude Code MCP servers](#claude-code-mcp-servers). |
+| secret | `opServiceAccount` | Optional; see [1Password service account tokens](#1password-service-account-tokens). |
+| database | `name` | Required. |
+| database | `neon` | Required, with `projectId`, `roleName` and at least one branch: `productionBranchId`, `previewBranchId` or an entry under `branches`. |
+| database | `onePassword` | Required, with `itemId` and `field`. |
+
+Some values become part of an API address, an argument of the `op` command or the path of a file. Each must look like what it is, so a typo fails here with a clear message, and a value that would send a request or a token somewhere else cannot hide in a review:
+
+| value | rule |
+| --- | --- |
+| `owner` and `repo` of a `github` target | Letters, digits, `.`, `_` and `-`. Never `.` or `..`. |
+| `secretName` of a `github` target | Letters, digits and `_`, not starting with a digit: [GitHub's rule for secret names](https://docs.github.com/en/actions/reference/security/secrets). |
+| `githubEnvironment` of a `github` target | Not empty. Never `.` or `..`, and no control characters. Spaces and other punctuation are fine. |
+| `neon.projectId` | Letters, digits and `-`. |
+| `neon.productionBranchId`, `neon.previewBranchId` and every id under `neon.branches` | Letters, digits and `-`. |
+| `neon.roleName` | Never `.` or `..`, and no control characters. |
+| `onePassword.itemId` and `onePassword.field` | Not empty, and not starting with `-`, which `op` would read as an option. |
+| `opServiceAccount.accountName` | Not empty, and not starting with `-`. |
+| `opServiceAccount.githubRepo` | The owner and the repository each follow the rule for `owner` and `repo`. |
+| `opServiceAccount.githubSecretName` | The rule for `secretName`. |
+| `opServiceAccount.settingsLocalPath` | A relative path to a file inside the repository. An absolute path is refused, and so is one that leaves the repository through `..`. |
+| `mcpServer`, and `envVar` or `header`, of a `claudeCode` mapping | Not empty, and not `__proto__`, which cannot be set as a key of `~/.claude.json`. Each mapping needs `mcpServer` and at least one of the other two. |
+
+The `opServiceAccount` rules apply to the keys that are there.
+
+When a request is built, each of these names is also encoded as one segment of the address, so a name can never move a request to another path.
+
+Other sections give the rules for their own keys: `toolEnv` under [Credentials the tool itself needs](#credentials-the-tool-itself-needs), `environment` on a GitHub target under [Environment secrets](#environment-secrets), a database's branches under [Neon databases](#neon-databases), and an `idp-client` secret's database under [OIDC client secrets](#oidc-client-secrets).
 
 ## Environments
 
@@ -293,13 +347,15 @@ secrets:
 
 | key | meaning |
 | --- | --- |
-| `accountName` | The name `rotate` gives the service account it creates. Every rotation creates a new account and passes this same name. |
+| `accountName` | The name `rotate` gives the service account it creates. Every rotation creates a new account and passes this same name. It cannot start with `-`. |
 | `vault` | The vault the account can use. It gets no other vault. |
 | `permissions` | What the account may do in that vault: `read_items`, or a comma-separated list such as `read_items,write_items`. See [What to grant](#what-to-grant). |
 | `expiresIn` | How long the new token is valid, as `op` writes a duration: `90d`, `12w`, `2160h`. Make it longer than `rotationIntervalDays`, or the token expires before it is replaced. |
-| `settingsLocalPath` | The Claude Code settings file that receives the token, as `env.OP_SERVICE_ACCOUNT_TOKEN`. A path from the repository root, usually `.claude/settings.local.json`. The file is created if it is missing, and its other settings are kept. |
-| `githubRepo` | The repository, as `owner/repo`, that receives the token as a repository secret. |
-| `githubSecretName` | The name of that secret, usually `OP_SERVICE_ACCOUNT_TOKEN`. |
+| `settingsLocalPath` | The Claude Code settings file that receives the token, as `env.OP_SERVICE_ACCOUNT_TOKEN`. A path from the repository root, usually `.claude/settings.local.json`: it must be relative and stay inside the repository. The file is created if it is missing, and its other settings are kept. |
+| `githubRepo` | The repository, as `owner/repo`, that receives the token as a repository secret. The owner and the repository may contain letters, digits, `.`, `_` and `-`. |
+| `githubSecretName` | The name of that secret, usually `OP_SERVICE_ACCOUNT_TOKEN`: letters, digits and `_`, not starting with a digit. |
+
+`rotation.yaml` is refused when one of these values breaks its rule, for example a `settingsLocalPath` of `../settings.json` or `/tmp/settings.json`, which would put the token outside the repository; see [Rules for rotation.yaml](#rules-for-rotationyaml).
 
 What each command does with the entry:
 
@@ -342,18 +398,18 @@ secrets:
     environments: [production]
 ```
 
-`claudeCode` is a list of mappings. Each one names a server and either `envVar` or `header`:
+`claudeCode` is a list of mappings. Each one names a server and either `envVar` or `header`; `rotation.yaml` is [refused](#rules-for-rotationyaml) when a mapping has no `mcpServer`, or neither `envVar` nor `header`:
 
 | key | meaning |
 | --- | --- |
-| `mcpServer` | The name of an MCP server that `~/.claude.json` already defines. Required. |
-| `envVar` | Sets `env.<envVar>` of that server to the value. |
-| `header` | Sets `headers.<header>` of that server to the value. Ignored when the mapping also has `envVar`. |
+| `mcpServer` | The name of an MCP server that `~/.claude.json` already defines. Required, and not empty. |
+| `envVar` | Sets `env.<envVar>` of that server to the value. Not empty. |
+| `header` | Sets `headers.<header>` of that server to the value. Not empty. Ignored when the mapping also has `envVar`. |
 | `headerPrefix` | Text to put in front of the value in the header, such as `"Bearer "`. Only used with `header`. |
 
 - **Only `sync <env> --apply` writes these.** A preview does not look at them, and `rotate` does not push to them: run `sync --apply` after a rotation.
 - **Which server:** one under the top-level `mcpServers` of `~/.claude.json` if there is one of that name, otherwise the first project in the file that defines one. Only that one is updated. A project's own `.mcp.json` is never read or written.
-- **The server must already exist.** The tool never adds one. A name it cannot find, or a mapping with neither `envVar` nor `header`, is reported on its own line; the other mappings are still written, and the exit code does not change.
+- **The server must already exist.** The tool never adds one. A name it cannot find is reported on its own line; the other mappings are still written, and the exit code does not change.
 - **The value** is read from the entry's `field` exactly as written, in every environment: `_preview` is not appended for these mappings.
 - **The file** is rewritten only when a value changed, and is then set to mode `0600`; see [Security notes](#security-notes). The rest of the file is kept.
 

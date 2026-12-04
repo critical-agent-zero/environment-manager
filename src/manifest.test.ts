@@ -78,6 +78,21 @@ secrets:
     expect(result.databases).toEqual([])
     expect(result.secrets).toEqual([])
   })
+
+  it('loads an empty file as an empty config', () => {
+    mockedReadFile.mockReturnValue('# nothing yet\n')
+    expect(loadRotationConfig('/root')).toEqual({ vault: undefined, toolEnv: undefined, databases: [], secrets: [] })
+  })
+
+  it.each([
+    ['a list', '- name: session-secret\n  type: random\n'],
+    ['a bare value', 'session-secret\n'],
+  ])('refuses a file that is %s, not a mapping', (_what, yaml) => {
+    mockedReadFile.mockReturnValue(yaml)
+    expect(() => loadRotationConfig('/root')).toThrow(
+      '.environment-manager/rotation.yaml must be a mapping with the keys vault, toolEnv, databases and secrets',
+    )
+  })
 })
 
 describe('loadManifest with annotated values', () => {

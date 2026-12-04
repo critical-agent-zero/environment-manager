@@ -49,6 +49,11 @@ export function loadManifest(repoRoot: string, env: string): Manifest {
 export function loadRotationConfig(repoRoot: string): RotationConfig {
   const raw = readConfig(repoRoot, 'rotation.yaml', 'Run from the repository root; sync, verify, rotate, record and schedule need it.')
   const parsed = parseYaml(raw) ?? {}
+  // A list or a bare value has none of the keys below: it would load as an
+  // empty config, and every command would find nothing to do.
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${CONFIG_DIR}/rotation.yaml must be a mapping with the keys vault, toolEnv, databases and secrets`)
+  }
   // The op helpers read the vault from OP_VAULT at call time; an explicit
   // OP_VAULT in the environment wins over the config file.
   if (parsed.vault && !process.env.OP_VAULT) {

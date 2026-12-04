@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { neonBranchId } from './environments.js'
-import { resolveOpField } from './op-field.js'
+import { assertOpArgument, resolveOpField } from './op-field.js'
 import type {
   Adapters,
   DatabaseRotationConfig,
@@ -117,6 +117,13 @@ export async function rotateSecret(
           status: 'error',
           error: 'op-service-account rotation requires full user auth. Unset OP_SERVICE_ACCOUNT_TOKEN and sign in as a user.',
         }]
+      }
+
+      // The account name is a positional argument of `op service-account create`.
+      try {
+        assertOpArgument(cfg.accountName, 'opServiceAccount.accountName')
+      } catch (err) {
+        return [{ name: secret.name, env, status: 'error', error: (err as Error).message }]
       }
 
       const { execFile } = await import('node:child_process')

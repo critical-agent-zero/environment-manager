@@ -52,16 +52,26 @@ function requireEnv(key: string): string {
 }
 
 /**
- * Checks rotation.yaml and the environment name, then loads the tool's own
- * credentials. A config or a name that is refused costs no 1Password call.
+ * Loads rotation.yaml and throws, listing every problem, unless it is valid.
+ * This is the only place a command reads the file: none acts on a config that
+ * validation refuses, and what a command acts on is what was checked, not a
+ * second read of a file that may have changed since.
  */
-async function bootstrapEnv(root: string, env: string): Promise<void> {
+function loadValidRotationConfig(root: string): RotationConfig {
   const config = loadRotationConfig(root)
   const errors = validateRotationConfig(config)
   if (errors.length) {
-    console.error(`Config validation failed:\n${errors.map((e) => `  x ${e}`).join('\n')}`)
-    process.exit(1)
+    throw new Error(`config validation failed:\n${errors.map((e) => `  x ${e}`).join('\n')}`)
   }
+  return config
+}
+
+/**
+ * Checks the environment name, then loads the tool's own credentials.
+ * `config` comes from `loadValidRotationConfig`, so a config or a name that
+ * is refused costs no 1Password call.
+ */
+async function bootstrapEnv(config: RotationConfig, env: string): Promise<void> {
   assertKnownEnvironment(config, env)
   await resolveToolEnv(config.toolEnv, new OnePasswordSecretStore())
 }
@@ -184,7 +194,8 @@ Examples:
   environment-manager sync production --apply         Push 1Password values to GitHub and OIDC clients
   environment-manager rotate production               Preview a rotation (add --apply to rotate)
 
-Run from the repo root. Config lives in .environment-manager/.`)
+Run from the repo root. Config lives in .environment-manager/. A command that reads
+rotation.yaml checks it first and lists what is wrong with it before it acts.`)
   .action(() => {
     program.help({ error: false })
   })
@@ -196,8 +207,8 @@ program
   .description('Push 1Password values to GitHub Actions secrets, OIDC client databases and Claude Code settings (preview unless --apply)')
   .action(async (env: string, opts: { apply: boolean }) => {
     const root = getRepoRoot()
-    await bootstrapEnv(root, env)
-    const rotationConfig = loadRotationConfig(root)
+    const rotationConfig = loadValidRotationConfig(root)
+    await bootstrapEnv(rotationConfig, env)
     const adapters = buildAdapters({ needsDb: usesNeon(rotationConfig), needsGithub: true })
 
     // OIDC client secrets: the database accepts both old and new secrets
@@ -276,11 +287,8 @@ async function runRotate(root: string, env: string, opts: {
   notify: boolean
   skipSync: boolean
 }): Promise<void> {
-  const rotationConfig = loadRotationConfig(root)
-  const errors = validateRotationConfig(rotationConfig)
-  if (errors.length) {
-    throw new Error(`config validation failed:\n${errors.map((e) => `  x ${e}`).join('\n')}`)
-  }
+  // Throws for a rotation.yaml that is not valid, with every problem listed.
+  const rotationConfig = loadValidRotationConfig(root)
 
   // Throws for an environment rotation.yaml does not use, such as a mistyped
   // `prod`, before anything below loads a credential or reads the history.
@@ -312,7 +320,7 @@ async function runRotate(root: string, env: string, opts: {
     console.log(`${new Date().toISOString()} due in ${env}: ${[...dbs, ...secrets].map((i) => i.name).join(', ')}`)
   }
 
-  await bootstrapEnv(root, env)
+  await bootstrapEnv(rotationConfig, env)
   const adapters = buildAdapters({ needsDb: usesNeon(rotationConfig), needsGithub: true })
 
   const dryRun = !opts.apply
@@ -385,7 +393,7 @@ program
   .description('Record that a credential was rotated by hand, restarting its rotationIntervalDays clock')
   .action((env: string, name: string) => {
     const root = getRepoRoot()
-    const config = loadRotationConfig(root)
+    const config = loadValidRotationConfig(root)
     assertKnownEnvironment(config, env)
     const known = [...config.databases, ...config.secrets].some((i) => i.name === name)
     if (!known) {
@@ -412,8 +420,9 @@ schedule
       process.exit(1)
     }
     const root = getRepoRoot()
-    // The job runs `rotate <env>` once right away: refuse a name it would refuse.
-    assertKnownEnvironment(loadRotationConfig(root), env)
+    // The job runs `rotate <env>` once right away: refuse a config or a name it
+    // would refuse, before the config is copied or anything is installed.
+    assertKnownEnvironment(loadValidRotationConfig(root), env)
     const result = await installSchedule(root, env, hour)
     console.log(`Installed ${result.label}`)
     console.log(`  runs:  ${result.command.join(' ')}`)
@@ -440,6 +449,8 @@ schedule
   .description('Show whether the LaunchAgent is installed, its pinned release, and recent log lines')
   .action(async (env: string) => {
     const root = getRepoRoot()
+    // The intervals below are read from rotation.yaml: refuse one that is not valid first.
+    const config = loadValidRotationConfig(root)
     const s = await scheduleStatus(root, env)
     console.log(`${s.label}: ${s.installed ? (s.loaded ? 'installed, loaded' : 'installed, NOT loaded') : 'not installed'}`)
     if (s.pinnedVersion) {
@@ -451,7 +462,6 @@ schedule
     console.log(`  log: ${s.logPath}`)
     for (const line of s.logTail) console.log(`    ${line}`)
 
-    const config = loadRotationConfig(root)
     const state = loadRotationState(root)
     const here = inEnvironment(config, env)
     const scheduled = [...here.databases, ...here.secrets].filter((i) => i.rotationIntervalDays)
@@ -470,8 +480,8 @@ program
   .description('Verify GitHub Actions secrets match 1Password values via fingerprint comparison')
   .action(async (env: string) => {
     const root = getRepoRoot()
-    await bootstrapEnv(root, env)
-    const rotationConfig = loadRotationConfig(root)
+    const rotationConfig = loadValidRotationConfig(root)
+    await bootstrapEnv(rotationConfig, env)
     const adapters = buildAdapters({ needsGithub: true })
 
     if (!adapters.ciSecrets) {

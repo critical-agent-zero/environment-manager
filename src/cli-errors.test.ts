@@ -2,17 +2,21 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 
 const CLI_PATH = resolve(import.meta.dirname, '../dist/cli.js')
 
 function run(cwd: string, args: string[], path = ''): { code: number; out: string } {
   try {
     const out = execFileSync(process.execPath, [CLI_PATH, ...args], {
-      cwd, encoding: 'utf-8', env: { PATH: path }, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, killSignal: 'SIGKILL',
+      // Whatever a command would keep in the home directory stays in the temporary one.
+      env: { PATH: path, HOME: cwd, EM_DATA_HOME: join(cwd, 'data') },
     })
     return { code: 0, out }
   } catch (err: any) {
+    // A CLI that hangs is stopped and fails the test here: vitest's own timer cannot fire during a synchronous spawn.
+    if (err.code === 'ETIMEDOUT') throw new Error(`environment-manager ${args.join(' ')} did not exit within 15 s and was stopped`)
     return { code: err.status ?? 1, out: `${err.stdout ?? ''}${err.stderr ?? ''}` }
   }
 }
@@ -49,7 +53,9 @@ describe('setup mistakes get a one-line error', () => {
   it('says when the 1Password CLI is not installed', () => {
     mkdirSync(join(repo, '.environment-manager'))
     writeFileSync(join(repo, '.environment-manager', 'x.manifest.yaml'), 'shared:\n  S: "op://Vault/Item/field"\n')
-    const { code, out } = run(repo, ['render', 'x', '--dry-run'], dirname(process.execPath))
+    // A PATH that is set and holds no `op`: an empty directory, not one of this machine's.
+    mkdirSync(join(repo, 'bin'))
+    const { code, out } = run(repo, ['render', 'x', '--dry-run'], join(repo, 'bin'))
     expect(code).toBe(1)
     expect(out).toContain('1Password CLI (op) was not found')
     expectNoStackTrace(out)

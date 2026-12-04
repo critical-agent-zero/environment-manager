@@ -139,14 +139,16 @@ secrets:
 ```
 
 ```sh
-npx environment-manager rotate production                # preview
-npx environment-manager rotate production --apply        # rotate everything rotatable
-npx environment-manager rotate production --apply --secret session-secret
+npx environment-manager rotate production                                  # preview
+npx environment-manager rotate production --apply                          # rotate everything rotatable
+npx environment-manager rotate production --apply --secret session-secret  # rotate only that secret
 ```
+
+`--secret <name>` and `--service <name>` select only what they name: `--secret` rotates that secret and no [database](#neon-databases), `--service` that database and no secret, and the two together exactly those two. Without either, `rotate` selects every secret and every database; `--mode secrets` or `--mode db` keeps it to one kind. A name that `rotation.yaml` does not define is an error, and nothing is rotated.
 
 A rotation writes the new value to 1Password first, then pushes the secrets it rotated to GitHub and updates any OIDC databases, so they change in the same step. A rotated `op-service-account` token is also written to its Claude Code settings file, except in a scheduled run. [Claude Code MCP servers](#claude-code-mcp-servers) are only updated by `sync --apply`. Anything else that reads the secret, such as a `.env` file on a server, picks up the new value the next time you render it.
 
-`rotationIntervalDays` says how often a secret should change. `rotate --due` rotates only the secrets that are overdue. For secrets you rotate by hand, run `npx environment-manager record production deploy-key` afterwards to restart the clock; `sync` and `rotate` warn about any that are overdue.
+`rotationIntervalDays` says how often a secret or a database password should change. `rotate --due` rotates only the secrets and databases that are overdue. Combined with `--secret`, `--service` or `--mode`, it rotates what is both selected and overdue: `rotate production --due --secret session-secret` reports "nothing due" when that secret is not yet due, even if a database is. For secrets you rotate by hand, run `npx environment-manager record production deploy-key` afterwards to restart the clock; `sync` and `rotate` warn about any that are overdue.
 
 The rotation history is kept on each machine, outside the repository: in `~/Library/Application Support/environment-manager/` on macOS and `~/.local/state/environment-manager/` elsewhere.
 
@@ -208,7 +210,7 @@ databases:
     onePassword: { itemId: "Database", field: "connection_string" }
 ```
 
-Restrict a run to databases with `--mode db`, or to secrets with `--mode secrets`.
+`rotate production --service main` rotates only that database, and no secret. Without `--service` or `--secret`, `--mode db` rotates every database and no secret, `--mode secrets` every secret and no database, and `--mode all`, the default, both. Any other `--mode` value is an error, and so is a name flag of the kind `--mode` leaves out, such as `--mode db --secret session-secret`.
 
 ## OIDC client secrets
 

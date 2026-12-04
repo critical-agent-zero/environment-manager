@@ -19,6 +19,7 @@ import { syncGitHub } from './sync-github.js'
 import { checkStaleness, loadRotationState, recordRotation, rotationKey } from './rotation-state.js'
 import { reconcileClaudeCode, type ClaudeCodeReconcileResult } from './reconcile-claude-code.js'
 import { selectDue } from './due.js'
+import { selectRotationTargets } from './rotation-selection.js'
 import { resolveGitHubToken } from './github-token.js'
 import { notify } from './notify.js'
 import { writeSettingsToken } from './settings-local.js'
@@ -229,10 +230,10 @@ program
   .command('rotate')
   .argument('<env>', 'Environment key in rotation.yaml: preview or production')
   .option('--apply', 'Actually rotate (default is dry-run)', false)
-  .option('--service <name>', 'Rotate only one DB service')
-  .option('--secret <name>', 'Rotate only one secret')
-  .option('--mode <mode>', 'db, secrets, or all', 'all')
-  .option('--due', 'Only what rotationIntervalDays says is due (what `schedule` runs)', false)
+  .option('--service <name>', 'Rotate only this database, and no secret unless --secret names one')
+  .option('--secret <name>', 'Rotate only this secret, and no database unless --service names one')
+  .option('--mode <mode>', 'Without --service or --secret: db (every database), secrets (every secret), or all', 'all')
+  .option('--due', 'Of what is selected, only what rotationIntervalDays says is due (what `schedule` runs)', false)
   .option('--notify', 'Post a desktop notification with the outcome (macOS)', false)
   .description('Rotate secrets and database passwords into 1Password, then push them to GitHub and OIDC client databases (preview unless --apply)')
   .option('--skip-sync', 'Skip the automatic reconcile after rotation', false)
@@ -271,12 +272,11 @@ async function runRotate(root: string, env: string, opts: {
     throw new Error(`config validation failed:\n${errors.map((e) => `  x ${e}`).join('\n')}`)
   }
 
-  let dbs = opts.mode === 'db' || opts.mode === 'all'
-    ? rotationConfig.databases.filter((d) => !opts.service || d.name === opts.service)
-    : []
-  let secrets = opts.mode === 'secrets' || opts.mode === 'all'
-    ? rotationConfig.secrets.filter((s) => !opts.secret || s.name === opts.secret)
-    : []
+  // Throws for a name rotation.yaml does not define, or a --mode that cannot
+  // be meant, before anything below loads a credential. --due narrows it.
+  const selection = selectRotationTargets(rotationConfig, opts)
+  let dbs = selection.databases
+  let secrets = selection.secrets
 
   if (opts.due) {
     const state = loadRotationState(root)

@@ -47,7 +47,15 @@ export function loadManifest(repoRoot: string, env: string): Manifest {
 }
 
 export function loadRotationConfig(repoRoot: string): RotationConfig {
-  const raw = readConfig(repoRoot, 'rotation.yaml', 'Run from the repository root; sync, verify, rotate, record and schedule need it.')
+  return parseRotationConfig(readConfig(repoRoot, 'rotation.yaml', 'Run from the repository root; sync, verify, rotate, record and schedule need it.'))
+}
+
+/**
+ * The config in the text of a rotation.yaml. `loadRotationConfig` reads the
+ * file and hands it here; the scheduled job hands over the text it has just
+ * compared with its approval, so that what it parses is what it compared.
+ */
+export function parseRotationConfig(raw: string): RotationConfig {
   const parsed = parseYaml(raw) ?? {}
   // A list or a bare value has none of the keys below: it would load as an
   // empty config, and every command would find nothing to do.

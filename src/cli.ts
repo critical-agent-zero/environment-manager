@@ -2,7 +2,7 @@
 
 import { Command } from 'commander'
 import { resolve } from 'node:path'
-import { loadManifest, loadRotationConfig } from './manifest.js'
+import { loadManifest, loadRotationConfig, parseRotationConfig } from './manifest.js'
 import { reconcileOidcClients, type OidcReconcileResult } from './reconcile-oidc.js'
 import { reconcileGitHubSecrets, defaultReadOpField as readOpField, type GitHubReconcileResult } from './reconcile-github.js'
 import { computeRender, writeEnvFile, type RenderResult } from './render.js'
@@ -26,7 +26,9 @@ import { resolveGitHubToken } from './github-token.js'
 import { notify } from './notify.js'
 import { writeSettingsToken } from './settings-local.js'
 import { resolveOpField } from './op-field.js'
-import { installSchedule, packageVersion, scheduleStatus, uninstallSchedule } from './schedule.js'
+import {
+  driftLines, installSchedule, packageVersion, readApprovedSnapshot, scheduleStatus, SnapshotNotApprovedError, uninstallSchedule,
+} from './schedule.js'
 import type { Adapters, RotationConfig, RotationOutcome, RotationStalenessWarning, GitHubSecretVerification } from './types.js'
 
 /** One line for the user; EM_DEBUG=1 adds the stack. */
@@ -47,9 +49,16 @@ function getRepoRoot(): string {
  * This is the only place a command reads the file: none acts on a config that
  * validation refuses, and what a command acts on is what was checked, not a
  * second read of a file that may have changed since.
+ *
+ * With `approvedOnly`, for the scheduled job, `root` is the snapshot
+ * `schedule install` took. The file is still read once, and is parsed only if
+ * its bytes are the ones approved.json records; SnapshotNotApprovedError
+ * otherwise.
  */
-function loadValidRotationConfig(root: string): RotationConfig {
-  const config = loadRotationConfig(root)
+function loadValidRotationConfig(root: string, opts: { approvedOnly?: boolean } = {}): RotationConfig {
+  const config = opts.approvedOnly
+    ? parseRotationConfig(readApprovedSnapshot(root).toString('utf-8'))
+    : loadRotationConfig(root)
   const errors = validateRotationConfig(config)
   if (errors.length) {
     throw new Error(`config validation failed:\n${errors.map((e) => `  x ${e}`).join('\n')}`)
@@ -274,6 +283,15 @@ program
     try {
       await runRotate(root, env, opts)
     } catch (err) {
+      if (err instanceof SnapshotNotApprovedError) {
+        // Thrown before rotation.yaml is parsed: no credential was read, and nothing was started or contacted.
+        console.error(`Error: ${err.message}`)
+        console.error(`Nothing was rotated. Run \`environment-manager schedule install ${env}\` in the repository: it copies and approves the rotation.yaml there.`)
+        if (opts.notify) {
+          await notify('environment-manager', `Nothing rotated in ${env}: the schedule's copy of rotation.yaml is not the approved one. Run \`environment-manager schedule install ${env}\` in the repository.`)
+        }
+        process.exit(1)
+      }
       console.error(`Rotation failed: ${describeError(err)}`)
       // The message can quote tool output; keep it out of Notification Center.
       if (opts.notify) await notify('environment-manager', `Rotation failed in ${env}. See the log.`)
@@ -292,7 +310,10 @@ async function runRotate(root: string, env: string, opts: {
   skipSync: boolean
 }): Promise<void> {
   // Throws for a rotation.yaml that is not valid, with every problem listed.
-  const rotationConfig = loadValidRotationConfig(root)
+  // The LaunchAgent sets EM_SCHEDULED: its job runs in the snapshot `schedule
+  // install` took, and goes no further than this line unless that copy is
+  // still the approved one. Any other run reads the file as it is.
+  const rotationConfig = loadValidRotationConfig(root, { approvedOnly: Boolean(process.env.EM_SCHEDULED) })
 
   // Throws for an environment rotation.yaml does not use, such as a mistyped
   // `prod`, before anything below loads a credential or reads the history.
@@ -435,7 +456,7 @@ schedule
   .command('install')
   .argument('<env>', ENV_ARGUMENT)
   .option('--hour <hour>', 'Hour of day (0-23) for the daily run', '10')
-  .description('Install (or refresh) the LaunchAgent for this repo and environment, pinned to this release')
+  .description('Install (or refresh) the LaunchAgent for this repo and environment, pinned to this release and to rotation.yaml as it is now')
   .action(async (env: string, opts: { hour: string }) => {
     const hour = Number.parseInt(opts.hour, 10)
     if (!(hour >= 0 && hour <= 23)) {
@@ -453,8 +474,8 @@ schedule
     console.log(`  log:   ${result.logPath}`)
     console.log(`  plist: ${result.plistPath}`)
     console.log(`  data:  ${result.dataPath}`)
-    console.log('It runs once now. It uses the copy of rotation.yaml taken just now: re-run install after')
-    console.log('changing rotation.yaml or upgrading this package.')
+    console.log('It runs once now. It uses the copy of rotation.yaml taken just now, and rotates nothing if that')
+    console.log('copy is changed: re-run install after changing rotation.yaml or upgrading this package.')
   })
 
 schedule
@@ -469,19 +490,20 @@ schedule
 schedule
   .command('status')
   .argument('<env>', 'The environment the LaunchAgent was installed for')
-  .description('Show whether the LaunchAgent is installed, its pinned release, and recent log lines')
+  .description('Show whether the LaunchAgent is installed, its pinned release, whether rotation.yaml or the schedule\'s copy of it changed since install, and recent log lines')
   .action(async (env: string) => {
     const root = getRepoRoot()
     // The intervals below are read from rotation.yaml: refuse one that is not valid first.
     const config = loadValidRotationConfig(root)
     const s = await scheduleStatus(root, env)
     console.log(`${s.label}: ${s.installed ? (s.loaded ? 'installed, loaded' : 'installed, NOT loaded') : 'not installed'}`)
+    const current = packageVersion()
     if (s.pinnedVersion) {
-      const current = packageVersion()
       console.log(`  pinned release: ${s.pinnedVersion}${s.pinnedVersion === current ? '' : ` (this is ${current}; re-run install to move the pin)`}`)
     }
     if (s.lastExitCode) console.log(`  last exit code: ${s.lastExitCode}`)
-    if (s.configChanged) console.log('  rotation.yaml has changed since install; the schedule still uses the old copy. Re-run install to approve it.')
+    // The schedule's own copy and the repository's file, each against what install approved.
+    for (const line of driftLines(s, current)) console.log(`  ${line}`)
     console.log(`  log: ${s.logPath}`)
     for (const line of s.logTail) console.log(`    ${line}`)
 

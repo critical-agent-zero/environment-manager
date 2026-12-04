@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const CLI_PATH = resolve(import.meta.dirname, '../dist/cli.js')
@@ -119,8 +120,19 @@ describe('rotate --apply: the confirmation', () => {
 
   const recent = () => new Date().toISOString()
 
+  /**
+   * What `schedule install` leaves for its job: the SHA-256 of rotation.yaml in approved.json, one level above
+   * the directory the job runs in. A run with EM_SCHEDULED set rotates nothing without it.
+   */
+  function approveSnapshot(): void {
+    const sha256 = createHash('sha256').update(readFileSync(join(repo, '.environment-manager', 'rotation.yaml'))).digest('hex')
+    writeFileSync(join(dirname(repo), 'approved.json'), JSON.stringify({ sha256, approvedAt: new Date().toISOString() }))
+  }
+
   beforeEach(() => {
-    repo = mkdtempSync(join(tmpdir(), 'em-confirm-'))
+    // One level down, so that approved.json has a directory of its own to be in.
+    repo = join(mkdtempSync(join(tmpdir(), 'em-confirm-')), 'config')
+    mkdirSync(repo)
     calls = join(repo, 'calls.log')
     state = join(repo, 'state.json')
     mkdirSync(join(repo, '.environment-manager'))
@@ -133,7 +145,7 @@ describe('rotate --apply: the confirmation', () => {
     }
   })
 
-  afterEach(() => rmSync(repo, { recursive: true, force: true }))
+  afterEach(() => rmSync(dirname(repo), { recursive: true, force: true }))
 
   describe('not run from a terminal, without --yes', () => {
     it('lists what it would rotate, rotates nothing and exits 1', () => {
@@ -207,11 +219,13 @@ describe('rotate --apply: the confirmation', () => {
     })
 
     it('EM_SCHEDULED alone does not stand in for --yes', () => {
+      approveSnapshot()
       expectNeedsYes(run(['rotate', 'production', '--due', '--apply'], { EM_SCHEDULED: '1' }))
     })
 
     // The notifier is only started on macOS.
     it.runIf(process.platform === 'darwin')('--notify says that the command needs --yes', () => {
+      approveSnapshot()
       const result = run(['rotate', 'production', '--due', '--apply', '--notify'], { EM_SCHEDULED: '1' })
       expect(result.code).toBe(1)
       const made = recordedCalls()
@@ -221,8 +235,9 @@ describe('rotate --apply: the confirmation', () => {
     })
 
     it('without --notify starts no notifier', () => {
-      run(['rotate', 'production', '--due', '--apply'], { EM_SCHEDULED: '1' })
-      expect(recordedCalls()).toEqual([])
+      approveSnapshot()
+      // The refusal shows that the command ran; an empty record of calls alone would not.
+      expectNeedsYes(run(['rotate', 'production', '--due', '--apply'], { EM_SCHEDULED: '1' }))
     })
   })
 

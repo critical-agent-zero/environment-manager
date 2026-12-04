@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { computeFingerprint } from './fingerprint.js'
 
@@ -103,6 +104,15 @@ describe('an op-service-account entry chooses where its token goes', () => {
     writeFileSync(join(repo, '.environment-manager', 'rotation.yaml'), yaml)
   }
 
+  /**
+   * What `schedule install` leaves for its job: the SHA-256 of rotation.yaml in approved.json, one level above
+   * the directory the job runs in. A run with EM_SCHEDULED set rotates nothing without it.
+   */
+  function approveSnapshot(): void {
+    const sha256 = createHash('sha256').update(readFileSync(join(repo, '.environment-manager', 'rotation.yaml'))).digest('hex')
+    writeFileSync(join(dirname(repo), 'approved.json'), JSON.stringify({ sha256, approvedAt: new Date().toISOString() }))
+  }
+
   /** Every call to op, gh, osascript or the network, in order. */
   function recordedCalls(): string[] {
     return existsSync(calls) ? readFileSync(calls, 'utf-8').trim().split('\n') : []
@@ -116,7 +126,9 @@ describe('an op-service-account entry chooses where its token goes', () => {
   const settingsToken = (): unknown => JSON.parse(readFileSync(settings, 'utf-8')).env.OP_SERVICE_ACCOUNT_TOKEN
 
   beforeEach(() => {
-    repo = mkdtempSync(join(tmpdir(), 'em-service-account-'))
+    // One level down, so that approved.json has a directory of its own to be in.
+    repo = join(mkdtempSync(join(tmpdir(), 'em-service-account-')), 'config')
+    mkdirSync(repo)
     calls = join(repo, 'calls.log')
     state = join(repo, 'state.json')
     settings = join(repo, '.claude', 'settings.local.json')
@@ -129,7 +141,7 @@ describe('an op-service-account entry chooses where its token goes', () => {
     }
   })
 
-  afterEach(() => rmSync(repo, { recursive: true, force: true }))
+  afterEach(() => rmSync(dirname(repo), { recursive: true, force: true }))
 
   describe('with githubEnvironment', () => {
     beforeEach(() => useConfig(config([SETTINGS, PAIR, ENVIRONMENT])))
@@ -384,6 +396,7 @@ describe('an op-service-account entry chooses where its token goes', () => {
 
     it('asks for a sync in the repository when the entry has a settings file there', () => {
       useConfig(config([SETTINGS, PAIR, ENVIRONMENT]))
+      approveSnapshot()
       const { code, out } = run(SCHEDULED, { EM_SCHEDULED: '1' })
 
       expect(code).toBe(0)
@@ -394,6 +407,7 @@ describe('an op-service-account entry chooses where its token goes', () => {
 
     it('does not when the entry has no settings file: the token is already in GitHub', () => {
       useConfig(config([PAIR, ENVIRONMENT]))
+      approveSnapshot()
       const { code, out } = run(SCHEDULED, { EM_SCHEDULED: '1' })
 
       expect(code).toBe(0)

@@ -184,15 +184,35 @@ The agent does not run from your repository. `install` copies two things into `~
 - this release of the package, downloaded from the public npm registry and checked against the registry's integrity hash, with no install scripts;
 - your `rotation.yaml` as it is now.
 
-The agent uses only those copies, so pulling a commit or checking out a branch never changes what it does, and it works even when the repository is in a folder macOS keeps background jobs out of, such as `~/Documents`. After you change `rotation.yaml` or upgrade the package, run `schedule install` again. `schedule status` tells you when the repository's `rotation.yaml` no longer matches the copy. `install` refuses a `rotation.yaml` that is [not valid](#rules-for-rotationyaml) before it copies it.
+The agent uses only those copies, so pulling a commit or checking out a branch never changes what it does, and it works even when the repository is in a folder macOS keeps background jobs out of, such as `~/Documents`. After you change `rotation.yaml` or upgrade the package, run `schedule install` again. `install` refuses a `rotation.yaml` that is [not valid](#rules-for-rotationyaml) before it copies it.
+
+Running `install` is how you approve a `rotation.yaml` for the agent. `install` records the SHA-256 of the copy it took in `approved.json`, beside the copy. On every run the agent reads its copy once and compares the bytes it read with that hash before it uses them. If the copy has changed since `install`, or `approved.json` is missing or cannot be read, the run rotates nothing, starts neither `op` nor `gh`, contacts nothing and exits 1. Its notification and the log tell you to run `schedule install` again, which takes a new copy from the repository and approves that.
+
+`schedule status` compares both files with `approved.json`. When the agent's copy is not the approved one, it says:
+
+```
+  the schedule's copy of rotation.yaml is not the one install approved: it was changed after install, or approved.json cannot be read. A scheduled run refuses it and rotates nothing. Re-run install.
+```
+
+The agent has stopped rotating. When only the file in your repository differs, it says:
+
+```
+  rotation.yaml has changed since install; the schedule still uses the old copy. Re-run install to approve it.
+```
+
+The agent still rotates, with the `rotation.yaml` you approved earlier. When both differ, it prints the first line, and a second that says the repository's file does not match what `install` approved either. Read that file before you run `install`, which approves it as it is now.
+
+An agent that was installed by a release without this check keeps running that release, and uses its copy as it is, until you run `schedule install` again. `schedule status` shows the pinned release. When that is not the release you run, the first line does not say that a scheduled run refuses the copy: it says that this release refuses such a copy and that the pinned release may use it as it is.
+
+The check finds a copy that is no longer what you approved, for example after a hand edit or a restored backup. It does not stop a program that runs as you: that program can rewrite `approved.json`, the LaunchAgent and the installed release as easily as the copy. The copy and `approved.json` belong to the repository and not to one environment, so `schedule install` for one environment also renews them for the agents of its other environments.
 
 A scheduled rotation of an `op-service-account` secret cannot update the settings file in your repository. Run `npx environment-manager sync production --apply` there afterwards; the notification reminds you. An entry without `settingsLocalPath` has no settings file, and needs no sync afterwards.
 
-On other systems, run `npx environment-manager rotate production --due --apply --yes` from cron or a CI schedule. `--yes` is needed there: without a terminal, `rotate --apply` [rotates nothing](#rotate-secrets) and exits 1.
+On other systems, run `npx environment-manager rotate production --due --apply --yes` from cron or a CI schedule. `--yes` is needed there: without a terminal, `rotate --apply` [rotates nothing](#rotate-secrets) and exits 1. Such a run, like one you start in a terminal, uses the `rotation.yaml` of the directory it is started in and compares it with nothing. The comparison with `approved.json` is made only where `EM_SCHEDULED` is set, which the LaunchAgent does for its job. Do not set it anywhere else: `rotate` then looks for `approved.json` one level above the directory it runs in, and rotates nothing without it.
 
 ## Treat the configuration as code
 
-`rotation.yaml` decides where your secrets go, and the tool acts with your 1Password, GitHub, and Claude Code access. A malicious change to it could send secrets to someone else's repository. Review changes to `.environment-manager/` like code, and read the diff before re-running `schedule install`.
+`rotation.yaml` decides where your secrets go, and the tool acts with your 1Password, GitHub, and Claude Code access. A malicious change to it could send secrets to someone else's repository. Review changes to `.environment-manager/` like code, and read the diff before re-running `schedule install`, which is what approves the file for the [scheduled job](#scheduled-rotation-on-macos).
 
 The tool refuses a `rotation.yaml` whose values cannot be what they claim to be; see [Rules for rotation.yaml](#rules-for-rotationyaml). It cannot tell your repository from someone else's: that is still for the review.
 

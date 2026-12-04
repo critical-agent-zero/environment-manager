@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
+import { createHash } from 'node:crypto'
 import {
   clearPreviousClientSecret,
   clearPreviousCommand,
@@ -372,5 +373,111 @@ describe('the command that clears', () => {
       + 'To clear it: environment-manager clear-previous production web-client-secret --apply',
     )
     expect(note).not.toContain('\n')
+  })
+})
+
+describe('clearPreviousClientSecret with secretStorage: sha256', () => {
+  const digest = (value: string): string => `sha256:${createHash('sha256').update(value, 'utf8').digest('hex')}`
+
+  function sha256Config(): { config: RotationConfig; secret: IdpClientSecret } {
+    const config = makeConfig()
+    config.secrets[0].secretStorage = 'sha256'
+    return { config, secret: findIdpClientSecret(config, 'production', 'web-client-secret') }
+  }
+
+  /** Adapters whose database holds these two columns for the client. */
+  function makeStoredAdapters(clientSecret: string | null, previousClientSecret: string | null = digest(OLD)) {
+    const adapters = makeAdapters(clientSecret)
+    const idpDatabase = {
+      ...adapters.idpDatabase,
+      readOidcClientSecrets: vi.fn(async () => ({ clientSecret, previousClientSecret })),
+      replaceOidcClientSecrets: vi.fn(),
+    }
+    return { ...adapters, idpDatabase }
+  }
+
+  it('accepts a stored digest of the 1Password value: a preview says so and writes nothing', async () => {
+    const { config, secret } = sha256Config()
+    const adapters = makeStoredAdapters(digest(CURRENT))
+
+    const result = await clearPreviousClientSecret(config, 'production', secret, adapters, reader(CURRENT))
+
+    expect(result).toEqual({ clientId: 'web-app', secretName: 'web-client-secret', status: 'dry-run' })
+    expectNoWrite(adapters)
+    expect(adapters.idpDatabase.replaceOidcClientSecrets).not.toHaveBeenCalled()
+  })
+
+  it('with apply, clears previous_client_secret of that client and writes nothing else', async () => {
+    const { config, secret } = sha256Config()
+    const adapters = makeStoredAdapters(digest(CURRENT))
+
+    const result = await clearPreviousClientSecret(config, 'production', secret, adapters, reader(CURRENT), { apply: true })
+
+    expect(result).toEqual({ clientId: 'web-app', secretName: 'web-client-secret', status: 'cleared' })
+    expect(adapters.idpDatabase.clearPreviousOidcClientSecret).toHaveBeenCalledExactlyOnceWith('postgres://app_user:db-password@host/db', 'web-app')
+    expect(adapters.idpDatabase.updateOidcClientSecret).not.toHaveBeenCalled()
+    expect(adapters.idpDatabase.replaceOidcClientSecrets).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the digest of another value', digest(OLD)],
+    ['another plaintext', OLD],
+    ['the bare digest, without the prefix', digest(CURRENT).slice('sha256:'.length)],
+  ])('refuses a real difference, %s: drift, and nothing is cleared', async (_what, stored) => {
+    const { config, secret } = sha256Config()
+    const adapters = makeStoredAdapters(stored)
+
+    const result = await clearPreviousClientSecret(config, 'production', secret, adapters, reader(CURRENT), { apply: true })
+
+    expect(result.status).toBe('drift')
+    expect(result.error).toBe('the client_secret in the database is not the value 1Password holds')
+    expectNoWrite(adapters)
+  })
+
+  it('accepts a client_secret that is the 1Password value and not hashed yet: the new value is in place', async () => {
+    const { config, secret } = sha256Config()
+    const adapters = makeStoredAdapters(CURRENT, OLD)
+
+    const result = await clearPreviousClientSecret(config, 'production', secret, adapters, reader(CURRENT), { apply: true })
+
+    expect(result.status).toBe('cleared')
+    expect(adapters.idpDatabase.clearPreviousOidcClientSecret).toHaveBeenCalledTimes(1)
+    // Hashing what is left is for `sync --apply`: the clear changes one column.
+    expect(adapters.idpDatabase.replaceOidcClientSecrets).not.toHaveBeenCalled()
+  })
+
+  it('refuses a 1Password value that is itself a digest: an error, and nothing is read or cleared', async () => {
+    const { config, secret } = sha256Config()
+    const adapters = makeStoredAdapters(digest(CURRENT))
+
+    const result = await clearPreviousClientSecret(config, 'production', secret, adapters, reader(digest(CURRENT)), { apply: true })
+
+    expect(result.status).toBe('error')
+    expect(result.error).toContain('the 1Password value begins with "sha256:"')
+    expect(result.error).not.toContain(digest(CURRENT))
+    expect(adapters.idpDatabase.readOidcClientSecrets).not.toHaveBeenCalled()
+    expectNoWrite(adapters)
+  })
+
+  it('does not accept a stored digest in plaintext mode', async () => {
+    const config = makeConfig()
+    const secret = findIdpClientSecret(config, 'production', 'web-client-secret')
+    const adapters = makeStoredAdapters(digest(CURRENT))
+
+    const result = await clearPreviousClientSecret(config, 'production', secret, adapters, reader(CURRENT), { apply: true })
+
+    expect(result.status).toBe('drift')
+    expectNoWrite(adapters)
+  })
+
+  it('never puts a secret value or a digest in its result', async () => {
+    const { config, secret } = sha256Config()
+    const outcomes = [
+      await clearPreviousClientSecret(config, 'production', secret, makeStoredAdapters(digest(CURRENT)), reader(CURRENT), { apply: true }),
+      await clearPreviousClientSecret(config, 'production', secret, makeStoredAdapters(digest(OLD)), reader(CURRENT), { apply: true }),
+      await clearPreviousClientSecret(config, 'production', secret, makeStoredAdapters(OLD), reader(CURRENT)),
+    ]
+    const text = JSON.stringify(outcomes)
+    for (const value of [CURRENT, OLD, digest(CURRENT), digest(OLD), 'db-password']) expect(text).not.toContain(value)
   })
 })

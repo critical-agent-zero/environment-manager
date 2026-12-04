@@ -129,13 +129,23 @@ function printGitHubReconcile(results: GitHubReconcileResult[]): void {
  * client gets one line that says so and names the command that clears it.
  * `clearing` is the secret whose previous value this run clears next, which
  * needs no such line.
+ *
+ * `unhashed` and `hashed` belong to `secretStorage: sha256`: a client whose
+ * secret is the one 1Password has, in columns that hold (a preview) or held
+ * (`--apply`) plaintext. Only the names of the columns are printed.
+ *
+ * `digest-kept` is a client that the push after a rotation left alone: its
+ * row holds a digest, and the rotation.yaml of the run has no `secretStorage`
+ * for it. Its one line says so and what to do; the run does not fail for it.
  */
 function printOidcReconcile(results: OidcReconcileResult[], env: string, clearing?: string): void {
   if (results.length === 0) return
   console.log('\nOIDC Client Secrets:')
+  const icons: Partial<Record<OidcReconcileResult['status'], string>> = { ok: '=', updated: '+', hashed: '+', drift: '!', unhashed: '!', 'digest-kept': '~' }
   for (const r of results) {
-    const icon = r.status === 'ok' ? '=' : r.status === 'updated' ? '+' : r.status === 'drift' ? '!' : 'x'
-    const label = `  ${icon} ${r.clientId} (${r.secretName})`
+    const label = `  ${icons[r.status] ?? 'x'} ${r.clientId} (${r.secretName})`
+    const columns = (r.unhashedColumns ?? []).join(' and ')
+    const several = (r.unhashedColumns ?? []).length > 1
     if (r.status === 'ok') {
       console.log(`${label}: in sync`)
     } else if (r.status === 'updated') {
@@ -143,6 +153,13 @@ function printOidcReconcile(results: OidcReconcileResult[], env: string, clearin
       if (r.secretName !== clearing) console.log(`    ${keptPreviousNote(env, r.secretName)}`)
     } else if (r.status === 'drift') {
       console.log(`${label}: DRIFT (db != 1password)`)
+    } else if (r.status === 'unhashed') {
+      console.log(`${label}: in sync, NOT HASHED: ${columns} ${several ? 'hold' : 'holds'} plaintext, which --apply replaces in place with its sha256 digest`)
+    } else if (r.status === 'hashed') {
+      console.log(`${label}: hashed in place: ${columns} held plaintext, now replaced by its sha256 digest; the secret itself is unchanged`)
+    } else if (r.status === 'digest-kept') {
+      console.log(`${label}: left unchanged: the database holds a sha256 digest and this rotation.yaml has no secretStorage for the secret. `
+        + `Add \`secretStorage: sha256\` to its entry; if this is the copy a schedule uses, run \`environment-manager schedule install ${env}\` again.`)
     } else {
       console.log(`${label}: ${r.status} — ${r.error}`)
     }
@@ -232,6 +249,12 @@ program
   .argument('<env>', ENV_ARGUMENT)
   .option('--apply', 'Actually reconcile (default is dry-run)', false)
   .description('Push 1Password values to GitHub Actions secrets, OIDC client databases and Claude Code settings (preview unless --apply)')
+  .addHelpText('after', `
+An OIDC client database is given the value 1Password has, or, for a secret with
+\`secretStorage: sha256\`, its digest as sha256:<hex>. For such a secret --apply
+also replaces a plaintext the database still holds, in client_secret or
+previous_client_secret, with its digest, in place; a preview reports it as
+NOT HASHED.`)
   .action(async (env: string, opts: { apply: boolean }) => {
     const root = getRepoRoot()
     const rotationConfig = loadValidRotationConfig(root)
@@ -452,14 +475,20 @@ async function runRotate(root: string, env: string, opts: {
     console.log('Pushing rotated values to OIDC client databases and GitHub...')
     console.log('='.repeat(60) + '\n')
 
-    const oidcResults = await reconcileOidcClients(rotationConfig, env, adapters)
+    // What this run rotated, by name. Every OIDC client of the environment is
+    // reconciled, as `sync --apply` would; the names are for one case, a row
+    // that holds a digest under a rotation.yaml without `secretStorage`: the
+    // secret itself is written over it only when this run rotated that secret.
+    const rotated = new Set(allResults.filter((r) => r.status === 'ok').map((r) => r.name))
+    const oidcResults = await reconcileOidcClients(rotationConfig, env, adapters, undefined, { rotated })
     printOidcReconcile(oidcResults, env, pendingClear?.name)
 
     // --clear-previous: only once the database holds the new value. A client
     // the reconcile could not update keeps both of its values.
     if (pendingClear) {
       const reconciled = oidcResults.find((r) => r.secretName === pendingClear.name)
-      if (reconciled?.status === 'updated' || reconciled?.status === 'ok') {
+      // `hashed` is a value that was in place already, in a column that held plaintext.
+      if (reconciled?.status === 'updated' || reconciled?.status === 'ok' || reconciled?.status === 'hashed') {
         const cleared = await clearPreviousClientSecret(rotationConfig, env, pendingClear, adapters, undefined, { apply: true })
         if (cleared.status === 'cleared') {
           progress.previousCleared = true
@@ -518,7 +547,10 @@ authenticating, so give them the new one first.
 
 It clears only when the database holds the value 1Password has. On drift it
 clears nothing: run \`sync <env> --apply\` first. To rotate and clear in one
-step: rotate <env> --apply --secret <secret> --clear-previous`)
+step: rotate <env> --apply --secret <secret> --clear-previous
+
+For a secret with \`secretStorage: sha256\` the database holds a digest, and
+"holds the value" means the digest of the value 1Password has.`)
   .action(async (env: string, name: string, opts: { apply: boolean }) => {
     const root = getRepoRoot()
     const rotationConfig = loadValidRotationConfig(root)

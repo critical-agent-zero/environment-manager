@@ -241,7 +241,8 @@ The file is a mapping, and its `databases` and `secrets` are lists. Each entry n
 | secret | `github` | Optional: a list of targets, each with `owner`, `repo` and `secretName`. |
 | secret | `claudeCode` | Optional: a list of mappings; see [Claude Code MCP servers](#claude-code-mcp-servers). |
 | secret | `opServiceAccount` | Optional. When it is there, it needs `accountName`, `vault`, `permissions` and `expiresIn`; see [1Password service account tokens](#1password-service-account-tokens). |
-| database | `name` | Required. |
+| secret | `secretStorage` | Optional, and only on an `idp-client` secret: `plaintext` or `sha256`; see [Hashed client secrets](#hashed-client-secrets). |
+| database | `name` | Required. No control characters, as for the `name` of a secret. |
 | database | `neon` | Required, with `projectId`, `roleName` and at least one branch: `productionBranchId`, `previewBranchId` or an entry under `branches`. |
 | database | `onePassword` | Required, with `itemId` and `field`. |
 
@@ -370,6 +371,8 @@ The new connection string goes to the `onePassword` field, and for `preview` to 
 
 If you run your own OIDC provider, the `idp-client` type keeps a client's secret in its database in step with 1Password. The database must have an `oidc_clients` table with `client_id`, `client_secret`, `previous_client_secret`, and `updated_at` columns, and must be one of your `databases`. That database needs a branch for every environment the secret lists: `rotation.yaml` is refused otherwise, because a rotation would put the new secret in 1Password and could not write it to the database.
 
+Both secret columns hold the secret itself, in plaintext, unless the entry has `secretStorage: sha256`: see [Hashed client secrets](#hashed-client-secrets) for what each column holds in each mode.
+
 ```yaml
   - name: web-client-secret
     type: idp-client
@@ -396,11 +399,59 @@ npx environment-manager clear-previous production web-client-secret --apply  # c
 
 `clear-previous <env> <secret>` sets `previous_client_secret` of that one client to `NULL` and leaves `client_secret` as it is. It finds the database branch and the 1Password field the way `sync` does, and needs `NEON_API_KEY` like `sync`. It changes nothing in 1Password, and does not restart the secret's `rotationIntervalDays` clock.
 
-- **It clears only when the database holds the value 1Password has.** When the two differ, the new value is not in place yet: the command clears nothing, exits 1 and tells you to run `sync <env> --apply` first.
+- **It clears only when the database holds the value 1Password has.** When the two differ, the new value is not in place yet: the command clears nothing, exits 1 and tells you to run `sync <env> --apply` first. With [`secretStorage: sha256`](#hashed-client-secrets) the database holds a digest, and the command compares it with the digest of the value 1Password has.
 - **It exits 1, having cleared nothing,** for a name `rotation.yaml` does not define, for a secret that is not `idp-client` or does not list the environment, and for a client that is missing from the database. All but the last are refused before any credential is read.
 - **It does not ask.** The preview is the check: it reads the database and 1Password, says what `--apply` would clear, and writes nothing. `--apply` clears at once, in a terminal or not.
 - **The column must allow `NULL`.** If `previous_client_secret` is declared `NOT NULL`, the database refuses the statement, and the command reports that and exits 1.
 - **Clients that still use the old value stop authenticating** once it is cleared; see [Rotating after a leak](#rotating-after-a-leak), which also has the one-step form, `rotate --clear-previous`.
+
+### Hashed client secrets
+
+Without `secretStorage`, anyone who can read the `oidc_clients` table, or a backup of it, has the current and the previous secret of every client in it. If your provider can check a secret against a digest, `secretStorage: sha256` keeps only digests in the database:
+
+```yaml
+  - name: web-client-secret
+    type: idp-client
+    oidcClientId: web-app
+    idpDatabase: main
+    secretStorage: sha256   # default: plaintext
+    onePassword: { itemId: "OIDC", field: "web_client_secret" }
+    environments: [production]
+```
+
+What the two columns hold:
+
+| `secretStorage` | `client_secret` | `previous_client_secret` |
+| --- | --- | --- |
+| `plaintext`, or no key | The secret itself. | The secret it replaced, itself, or `NULL`. |
+| `sha256` | `sha256:` and the lowercase hex SHA-256 of the secret's UTF-8 bytes: 71 characters. | The same form, for the secret it replaced, or `NULL`. |
+
+1Password holds the secret itself in both modes: it is what clients are given, and what a `github` target of the entry receives. The `sha256:` prefix is what tells a digest from a secret, because a generated secret is 64 hex characters, like a digest. Both columns need room for the 71 characters.
+
+- **The provider must accept `sha256:` values before you set the key.** It has to hash the secret a client presents and compare the result with both columns. A provider that compares the columns with the presented secret as text rejects every client whose row is hashed, and accepts the digest in place of the secret, so the digest protects nothing. The tool cannot check what your provider does. Have the provider accept both forms, a value without the prefix as plaintext and one with it as a digest: rows are converted one `sync` at a time, and a [scheduled job](#scheduled-rotation-on-macos) may still write plaintext, as described below.
+- **The first `sync <env> --apply` converts the row.** Every value without the prefix, in either column, is replaced by its digest in place: the plaintext of `client_secret` does not move to `previous_client_secret`, and the secret itself does not change, so no client needs a new one. A preview reports what is pending and writes nothing:
+
+  ```
+  OIDC Client Secrets:
+    ! web-app (web-client-secret): in sync, NOT HASHED: client_secret and previous_client_secret hold plaintext, which --apply replaces in place with its sha256 digest
+  ```
+
+  After `--apply`, which reports the client as `hashed in place`, every value in the two columns that is not `NULL` has the prefix, and the next `sync` reports the client as in sync. The row is written only if it still holds what was read. If something else changed it in between, the client is reported as an error and nothing is written: run the command again.
+- **A rotation stores the digest of the new secret** and moves the old digest to `previous_client_secret`, as a plaintext rotation moves the old secret. `sync --apply` does the same when 1Password has a value the database does not. If `client_secret` still held plaintext then, the digest of that plaintext is what is kept.
+- **`clear-previous` and `rotate --clear-previous` work as before.** They accept a `client_secret` that is the digest of the value 1Password has, and refuse any other as drift. A `client_secret` that is that value and not hashed yet is accepted too; the next `sync --apply` hashes it.
+- **The digest is not salted, which is sound only for a long random secret.** The secrets `rotate` generates are 32 random bytes unless `byteLength` says otherwise, and no salt or slow hash would add to that; an unsalted digest is also what lets the tool compare the database with 1Password. A `byteLength` under 16 is [refused](#rules-for-rotationyaml) on any secret, hashed or not. `sync` writes whatever 1Password holds, though: a secret you put there by hand must be as long and as random, or it can be found from its digest by trying candidates.
+- **A value that starts with `sha256:` is taken for a digest** and is never hashed again, whatever follows the prefix. So the value in 1Password must not start that way: 1Password holds the secret, never its digest. For such a value the client is reported as an error, and its row is neither read nor written.
+- **Run `schedule install` again as soon as you set the key.** A [scheduled job](#scheduled-rotation-on-macos) uses its own copy of `rotation.yaml`, taken before the key was set, and treats the client as plaintext until then. A scheduled rotation of the secret stores the new one in plaintext, over the digest; the next `sync --apply` from the repository hashes the row again. When the job rotates anything else in that environment, it leaves the row of the hashed client as it is and says so in its log:
+
+  ```
+  OIDC Client Secrets:
+    ~ web-app (web-client-secret): left unchanged: the database holds a sha256 digest and this rotation.yaml has no secretStorage for the secret. Add `secretStorage: sha256` to its entry; if this is the copy a schedule uses, run `environment-manager schedule install production` again.
+  ```
+
+  The same goes for any `rotate --apply` with a `rotation.yaml` that has no `secretStorage` key for the client: after a rotation, a digest is written over only for a secret that run rotated. The run does not fail for the client it left alone. A release of this package from before the key ignores it, and writes the secret itself over the digest on every `sync --apply` and after every rotation, so upgrade wherever `sync` or `rotate` runs.
+- **Switching back to `plaintext` loses the previous secret.** The next `sync --apply` writes the secret itself over its digest, and that digest takes the place of the previous secret's in `previous_client_secret`. With `secretStorage: plaintext` written out, the next `rotate --apply` of anything in that environment does so too; with the key removed, only `sync --apply` and a rotation of the secret itself do, as described above. The tool cannot turn a digest back into a secret, so the previous secret is gone from then on, and clients that still use it stop authenticating. A provider that compares as text accepts the digest left in `previous_client_secret` as if it were a secret: clear it with `clear-previous`.
+
+`rotation.yaml` is [refused](#rules-for-rotationyaml) for a `secretStorage` other than `plaintext` or `sha256`, and for the key on a secret that is not `idp-client`.
 
 ## 1Password service account tokens
 
@@ -613,7 +664,7 @@ For a 1Password service account token, a rotation does not end the old account e
   The tool does not check that these files are ignored by git. Add your `.env` files and the settings file to `.gitignore` before the first write.
 - **Writing to 1Password.** The tool writes new values with `op item edit`, which takes them as command-line arguments. While that command runs, other users on the same machine can see the value in the process list. Run rotations on a machine you do not share.
 - **Old service accounts.** Rotating an `op-service-account` secret creates a new service account and leaves the old one valid until it expires. The 1Password CLI cannot delete service accounts; revoke old ones on 1Password.com.
-- **OIDC clients.** With a provider that checks both columns, the previous client secret stays valid until the next rotation, or until you clear it with `clear-previous` or `rotate --clear-previous`; see [Rotating after a leak](#rotating-after-a-leak).
+- **OIDC clients.** With a provider that checks both columns, the previous client secret stays valid until the next rotation, or until you clear it with `clear-previous` or `rotate --clear-previous`; see [Rotating after a leak](#rotating-after-a-leak). The database holds the current and the previous secret of each client in plaintext, so reading the `oidc_clients` table or a backup of it yields both, unless the entry has `secretStorage: sha256`; see [Hashed client secrets](#hashed-client-secrets).
 
 To report a security problem that is not listed here, do not open a public issue: follow the [security policy](https://github.com/critical-labs/environment-manager/blob/main/SECURITY.md).
 
@@ -623,7 +674,7 @@ To report a security problem that is not listed here, do not open a public issue
 | --- | --- |
 | `render <name>` | Writes a `.env` file from `<name>.manifest.yaml`. |
 | `verify <env>` | Compares GitHub Actions secrets with 1Password. |
-| `sync <env>` | Pushes 1Password values to GitHub, OIDC databases, and Claude Code (MCP servers and a service account's settings file). Preview unless `--apply`. |
+| `sync <env>` | Pushes 1Password values to GitHub, OIDC databases, and Claude Code (MCP servers and a service account's settings file). Preview unless `--apply`. For an OIDC client with `secretStorage: sha256`, also hashes what the database still holds in plaintext. |
 | `rotate <env>` | Rotates secrets and databases. Preview unless `--apply`, which lists what it will rotate and asks first; `--yes` skips the question and is required away from a terminal. With `--secret <name> --clear-previous`, also clears the previous value of that OIDC client secret. |
 | `clear-previous <env> <secret>` | Clears the previous OIDC client secret that a rotation kept in the database, so the old value stops working. Preview unless `--apply`. |
 | `record <env> <name>` | Records a rotation you did by hand. |

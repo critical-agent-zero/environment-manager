@@ -15,10 +15,40 @@ export interface DatabaseProvider {
 
 // --- Port: IdpDatabaseWriter ---
 
+/**
+ * How the provider's database keeps a client secret: `plaintext`, the value
+ * itself, or `sha256`, as `sha256:` and the lowercase hex SHA-256 of the
+ * value's UTF-8 bytes.
+ */
+export type SecretStorage = 'plaintext' | 'sha256'
+
+/** The two secret columns of one `oidc_clients` row, as the database holds them. */
+export interface OidcClientSecrets {
+  clientSecret: string | null
+  previousClientSecret: string | null
+}
+
 export interface IdpDatabaseWriter {
   readOidcClientSecret(connectionUri: string, oidcClientId: string): Promise<string | null>
   updateOidcClientSecret(connectionUri: string, oidcClientId: string, newSecret: string): Promise<void>
   clearPreviousOidcClientSecret(connectionUri: string, oidcClientId: string): Promise<void>
+  /**
+   * Both columns of one client, or null for a client the table does not have.
+   * Only a secret with `secretStorage: sha256` needs this method and the next:
+   * an adapter without them serves every other secret as before.
+   */
+  readOidcClientSecrets?(connectionUri: string, oidcClientId: string): Promise<OidcClientSecrets | null>
+  /**
+   * Sets both columns to `to`, in place: nothing moves from one column to the
+   * other. It writes only if the row still holds `from`, what was read, and
+   * throws otherwise, so a rotation that ran in between is never overwritten.
+   */
+  replaceOidcClientSecrets?(
+    connectionUri: string,
+    oidcClientId: string,
+    from: OidcClientSecrets,
+    to: OidcClientSecrets,
+  ): Promise<void>
 }
 
 // --- Port: CISecretStore ---
@@ -115,6 +145,11 @@ export interface SecretRotationConfig {
   rotationIntervalDays?: number
   oidcClientId?: string
   idpDatabase?: string
+  /**
+   * For an `idp-client` secret: how its `idpDatabase` keeps the client secret.
+   * Without it, `plaintext`.
+   */
+  secretStorage?: SecretStorage
   opServiceAccount?: {
     accountName: string
     vault: string

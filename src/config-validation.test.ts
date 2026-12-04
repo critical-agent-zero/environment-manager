@@ -938,3 +938,70 @@ describe('validateRotationConfig: claudeCode', () => {
     expect(checkClaudeCode([{ mcpServer: 'docs', header: 'Authorization', headerPrefix: 7 }])).toEqual(['secret "session-secret": claudeCode[0].headerPrefix must be text'])
   })
 })
+
+describe('validateRotationConfig: secretStorage', () => {
+  const idpClient = (overrides: Raw = {}): Raw => ({
+    name: 'web-client-secret',
+    type: 'idp-client',
+    oidcClientId: 'web-app',
+    idpDatabase: 'main',
+    onePassword: { itemId: 'OIDC', field: 'web_client_secret' },
+    environments: ['production'],
+    ...overrides,
+  })
+  const checkIdpClient = (overrides: Raw): string[] => check({ databases: [validDatabase()], secrets: [idpClient(overrides)] })
+
+  it('is optional: an idp-client secret without it is accepted', () => {
+    expect(checkIdpClient({})).toEqual([])
+  })
+
+  it.each(['plaintext', 'sha256'])('accepts %s', (secretStorage) => {
+    expect(checkIdpClient({ secretStorage })).toEqual([])
+  })
+
+  it.each([
+    ['another algorithm', 'md5', '"md5"'],
+    ['another spelling', 'SHA256', '"SHA256"'],
+    ['the prefix of a stored value', 'sha256:', '"sha256:"'],
+    ['an empty value', '', '""'],
+    ['a key with no value', null, 'null'],
+    ['a value that is not text', true, 'true'],
+    ['a number', 256, '256'],
+    ['a list', ['sha256'], '["sha256"]'],
+  ])('refuses %s, and names the secret', (_what, secretStorage, shown) => {
+    expect(checkIdpClient({ secretStorage })).toEqual([
+      `secret "web-client-secret": secretStorage ${shown} must be plaintext or sha256`,
+    ])
+  })
+
+  it.each(['random', 'external', 'op-service-account', 'github-pat'])('refuses the key on a %s secret, whatever its value', (type) => {
+    const opServiceAccount = type === 'op-service-account'
+      ? { accountName: 'ci', vault: 'My Vault', permissions: 'read_items', expiresIn: '90d' }
+      : undefined
+    for (const secretStorage of ['sha256', 'plaintext', 'md5']) {
+      expect(checkSecret({ type, github: undefined, opServiceAccount, secretStorage })).toEqual([
+        'secret "session-secret": secretStorage is only for a secret of type idp-client',
+      ])
+    }
+  })
+
+  describe('byteLength with sha256', () => {
+    it.each([16, 24, 32, 64])('accepts %i', (byteLength) => {
+      expect(checkIdpClient({ secretStorage: 'sha256', byteLength })).toEqual([])
+    })
+
+    // The rule of every secret, reported once: an unsalted hash of a short value can be searched.
+    it.each([15, 8, 1, 0])('refuses %i, as without the key and with plaintext', (byteLength) => {
+      const refused = [`secret "web-client-secret": byteLength ${byteLength} must be a whole number of 16 or more; leave it out for 32`]
+      expect(checkIdpClient({ secretStorage: 'sha256', byteLength })).toEqual(refused)
+      expect(checkIdpClient({ secretStorage: 'plaintext', byteLength })).toEqual(refused)
+      expect(checkIdpClient({ byteLength })).toEqual(refused)
+    })
+
+    it('refuses a byteLength that is not a number, which no storage mode lets through', () => {
+      expect(checkIdpClient({ secretStorage: 'sha256', byteLength: '8' })).toEqual([
+        'secret "web-client-secret": byteLength "8" must be a whole number of 16 or more; leave it out for 32',
+      ])
+    })
+  })
+})

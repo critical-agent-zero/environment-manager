@@ -114,8 +114,10 @@ export function clearPreviousTarget(
  * It finds the row and the 1Password value as `reconcileOidcClients` does,
  * and clears only when the database already holds the value 1Password has:
  * on drift the new value is not in place, and clearing would leave the
- * client with a secret nobody was given. Without `apply` it writes nothing
- * and reports `dry-run` where it would have cleared.
+ * client with a secret nobody was given. For a secret with `secretStorage:
+ * sha256` the database holds a digest, and it is the digest of that value
+ * which must be there: `storedSecretMatches` decides in both modes. Without
+ * `apply` it writes nothing and reports `dry-run` where it would have cleared.
  *
  * `secret` comes from `findIdpClientSecret`. No result carries a secret
  * value or the connection string.

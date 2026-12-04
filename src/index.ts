@@ -1,5 +1,5 @@
 export type {
-  SecretStore, DatabaseProvider, IdpDatabaseWriter, CISecretStore,
+  SecretStore, DatabaseProvider, IdpDatabaseWriter, OidcClientSecrets, SecretStorage, CISecretStore,
   Adapters, Manifest,
   DatabaseRotationConfig, SecretRotationConfig, RotationConfig, GitHubMapping,
   RotationOutcome, RotateResult, RotateOptions,
@@ -10,7 +10,10 @@ export type {
 export { loadManifest, loadRotationConfig } from './manifest.js'
 export { computeRender, renderDotenv, writeEnvFile, type RenderResult, type RenderOptions } from './render.js'
 export { rotateDatabase, rotateSecret } from './rotate.js'
-export { reconcileOidcClients, storedSecretMatches, type OidcReconcileResult, type IdpClientSecret, type SecretStorage } from './reconcile-oidc.js'
+export {
+  reconcileOidcClients, storedSecretMatches, hashClientSecret,
+  type OidcReconcileResult, type OidcSecretColumn, type IdpClientSecret,
+} from './reconcile-oidc.js'
 export { clearPreviousClientSecret, findIdpClientSecret, type ClearPreviousResult } from './clear-previous.js'
 export { validateRotationConfig } from './config-validation.js'
 export { neonBranchId, knownEnvironments } from './environments.js'

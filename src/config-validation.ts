@@ -10,6 +10,9 @@ function list(items: string[]): string {
 
 const SECRET_TYPES = ['random', 'idp-client', 'external', 'op-service-account', 'github-pat']
 
+/** The values of `secretStorage`. */
+const SECRET_STORAGES = ['plaintext', 'sha256']
+
 // ---------------------------------------------------------------------------
 // What an identifier may look like. Each rule returns what is wrong with a
 // value, to follow the key and the value in a message, or undefined.
@@ -330,6 +333,22 @@ function validateOpServiceAccount(account: unknown, secret: string): string[] {
   return errors
 }
 
+/**
+ * `secretStorage` of a secret: how the provider's database keeps an OIDC
+ * client secret, so it belongs to an `idp-client` secret only and is
+ * `plaintext` or `sha256`. The digest has no salt, which is sound for a long
+ * random value and for nothing shorter: `checkByteLength` refuses a
+ * `byteLength` under 16 on any secret.
+ */
+function validateSecretStorage(entry: Record<string, unknown>, where: string): string[] {
+  const storage = entry.secretStorage
+  if (entry.type !== 'idp-client') return [`${where}: secretStorage is only for a secret of type idp-client`]
+  if (typeof storage !== 'string' || !SECRET_STORAGES.includes(storage)) {
+    return [`${where}: secretStorage ${JSON.stringify(storage)} must be ${SECRET_STORAGES.join(' or ')}`]
+  }
+  return []
+}
+
 /** One `secrets` entry: its name, type and environments, and every destination it names. */
 function validateSecret(entry: Record<string, unknown>, where: string): string[] {
   const errors: string[] = []
@@ -351,6 +370,7 @@ function validateSecret(entry: Record<string, unknown>, where: string): string[]
   if (entry.github !== undefined) errors.push(...validateGitHubTargets(entry.github, where))
   if (entry.claudeCode !== undefined) errors.push(...validateClaudeCode(entry.claudeCode, where))
   if (entry.opServiceAccount !== undefined) errors.push(...validateOpServiceAccount(entry.opServiceAccount, where))
+  if (entry.secretStorage !== undefined) errors.push(...validateSecretStorage(entry, where))
   return errors
 }
 
@@ -389,6 +409,7 @@ function entries(
  *   an `op` argument or names a file to write must look like what it is.
  * - Neon branches can be told apart: see `validateDatabaseBranches`, and the
  *   idp-client rule below.
+ * - `secretStorage` is a mode the tool knows, on an `idp-client` secret.
  */
 export function validateRotationConfig(config: RotationConfig): string[] {
   const errors: string[] = []

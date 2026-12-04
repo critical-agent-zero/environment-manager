@@ -7,6 +7,15 @@ name: publish
 # Two jobs, so the token never meets the repository's code: `test` runs the
 # tests and packs the tarball with no secrets; `publish` stages that tarball
 # without checking anything out.
+#
+# `publish` runs in the GitHub environment `npm-publish`, whose only
+# deployment rule is tags matching v*: GitHub refuses a job that names the
+# environment from a branch, so a secret stored there reaches only a
+# workflow run on a v* tag. NPM_TOKEN belongs there and nowhere else: a
+# repository or organization secret of that name could be read by a
+# workflow run on any branch. The environment must keep existing with that
+# rule: GitHub creates a missing environment, with no rules, when a job
+# names it.
 
 on:
   push:
@@ -70,6 +79,7 @@ jobs:
   publish:
     needs: test
     if: needs.test.outputs.published != 'true'
+    environment: npm-publish
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

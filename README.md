@@ -232,6 +232,8 @@ When the secret changes, the old value moves to `previous_client_secret`, so a p
 - **Old service accounts.** Rotating an `op-service-account` secret creates a new service account and leaves the old one valid until it expires. The 1Password CLI cannot delete service accounts; revoke old ones on 1Password.com.
 - **OIDC clients.** The previous client secret stays valid until the next rotation.
 
+To report a security problem that is not listed here, do not open a public issue: follow the [security policy](https://github.com/critical-labs/environment-manager/blob/main/SECURITY.md).
+
 ## Commands
 
 | command | does |
@@ -249,6 +251,8 @@ Run `npx environment-manager <command> --help` for every option.
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org): `feat: ...`, `fix: ...`, `docs: ...`, and so on, with `!` or a `BREAKING CHANGE:` footer for breaking changes. `npm install` sets up a hook that checks each message, and CI rejects pull requests whose commits do not follow the format. [CHANGELOG.md](CHANGELOG.md) is generated from these messages, so write them for the people reading it.
 
+The repository has GitHub's push protection on, so a push that contains a secret GitHub recognises is blocked: use placeholders in tests and examples, as the existing ones do.
+
 ## Releasing
 
 1. On a branch, set the version and regenerate the changelog:
@@ -259,13 +263,22 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
    git commit -am "chore(release): v1.2.3"
    ```
 
-2. Merge it to `main`, then tag that commit and push the tag:
+2. Open a pull request for it, and merge it to `main` once CI passes and someone else has approved it. Then tag that commit and push the tag, which only a repository admin can do:
 
    ```sh
    git tag -a v1.2.3 -m v1.2.3 && git push origin v1.2.3
    ```
 
 The publish workflow stages the release on npm, where a maintainer approves it, and creates a GitHub release with the same notes.
+
+Two repository rulesets guard these steps:
+
+- **`main`.** A change reaches `main` only through a pull request that passes CI and has one approving review from an account with write access. You cannot approve your own pull request, and a new push to it dismisses an earlier approval. So the release commit of step 1 needs a second person, like any other change. Repository admins can bypass the ruleset, but only when they merge a pull request: an admin can merge one that has no review or whose checks have not passed, and nobody can push to `main` directly.
+- **Release tags.** Only repository admins can create, move or delete a tag matching `v*`. From any other account the push in step 2 is rejected, and so is an attempt to move or delete the tag of an existing release.
+
+The publish workflow refuses a tag whose commit is not on `main`, so a tag pushed by mistake on a commit that `main` has not merged releases nothing.
+
+The job that stages the release runs in the GitHub environment `npm-publish`. That environment's only deployment rule is tags matching `v*`, so GitHub refuses a job that names it from a branch, and a secret stored in it reaches only a workflow run on a `v*` tag. `NPM_TOKEN`, the token the job stages with, belongs there and nowhere else: as a repository or organization secret it could be read by a workflow run on any branch (see [Environment secrets](#environment-secrets)). The rule is only as strong as the limit on who can push a `v*` tag, because such a run uses the workflow file of the tagged commit. The release tags ruleset is that limit.
 
 ## License
 

@@ -54,7 +54,7 @@
   },
   "dependencies": {
     "commander": "^11.1.0",
-    "libsodium-wrappers": "^0.7.15",
+    "libsodium-wrappers": "^0.8.4",
     "pg": "^8.20.0",
     "yaml": "^2.7.1"
   },

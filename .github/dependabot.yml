@@ -4,6 +4,14 @@ updates:
     directory: /
     schedule: { interval: weekly }
     commit-message: { prefix: build, include: scope }
+    groups:
+      # The preset can need rules that only a newer @commitlint/cli has.
+      commitlint:
+        patterns: ['@commitlint/*']
+    ignore:
+      # Types newer than the oldest supported Node (engines) would let code use APIs it lacks.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }

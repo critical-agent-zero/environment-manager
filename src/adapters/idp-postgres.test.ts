@@ -6,11 +6,10 @@ const mockEnd = vi.fn()
 
 vi.mock('pg', () => ({
   default: {
-    Client: vi.fn(() => ({
-      connect: mockConnect,
-      query: mockQuery,
-      end: mockEnd,
-    })),
+    // A function, not an arrow: the code calls `new pg.Client()`, and vitest 4+ constructs the mock.
+    Client: vi.fn(function () {
+      return { connect: mockConnect, query: mockQuery, end: mockEnd }
+    }),
   },
 }))
 

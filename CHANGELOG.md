@@ -2,6 +2,28 @@
 
 All notable changes to this package. Generated from commit messages by [git-cliff](https://git-cliff.org).
 
+## [0.6.0] - 2026-12-06
+
+### Fixes
+
+- *(cli)* wrap help at 79 columns on a terminal of 0 columns
+
+### Documentation
+
+- say what upgrading from 0.5 asks for
+
+### Maintenance
+
+- let dependabot pull requests pass ci
+- *(deps)* Bump actions/upload-artifact from 7.0.1 to 7.0.2
+- *(deps-dev)* Bump cross-spawn from 7.0.6 to 7.1.2
+- *(deps)* Bump libsodium-wrappers from 0.7.16 to 0.8.4
+- *(deps)* Bump actions/setup-node from 7.0.0 to 7.2.0
+- *(deps-dev)* Bump the commitlint group with 2 updates
+- *(deps)* Bump tinypool and vitest
+- *(deps)* Bump actions/download-artifact from 8.0.1 to 8.0.2
+- **Breaking:** *(deps)* upgrade commander to 15
+
 ## [0.5.0] - 2026-12-04
 
 ### Features

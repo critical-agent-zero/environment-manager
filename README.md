@@ -14,7 +14,7 @@ You need Node 22.12 or later (commander, which parses the command line, requires
 
 Run every command from the root of your repository.
 
-If you come from 0.4.0, read [Upgrading from 0.4](#upgrading-from-04) first: later releases refuse several things that it accepted.
+If you come from 0.4.0, read [Upgrading from 0.4](#upgrading-from-04) first: later releases refuse several things that it accepted. From 0.5.0, read [Upgrading from 0.5](#upgrading-from-05): 0.6.0 needs Node 22.12.
 
 ## Render a .env file
 
@@ -775,6 +775,13 @@ To report a security problem that is not listed here, do not open a public issue
 | `schedule install\|status\|uninstall <env>` | Manages scheduled rotation on macOS. |
 
 Run `npx environment-manager <command> --help` for every option.
+
+## Upgrading from 0.5
+
+0.6.0 needs Node 22.12 or later; 0.5.0 ran on any Node 22. Commands, options, output and exit codes are unchanged.
+
+- **What changes.** On Node 22.0 to 22.11, npm warns that the package does not support that version, or refuses to install it when `engine-strict` is set.
+- **What to do.** Check `node --version` wherever the tool runs: on your machine, in CI and in cron. Upgrade any Node older than 22.12, then upgrade the package. A [scheduled job](#scheduled-rotation-on-macos) runs the Node it was installed with, so run `schedule install` again after you upgrade.
 
 ## Upgrading from 0.4
 

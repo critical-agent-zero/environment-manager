@@ -10,7 +10,7 @@ Everything is driven by YAML files in a `.environment-manager/` directory in you
 npm install --save-dev @critical-labs/environment-manager
 ```
 
-You need Node 22 or later and the [1Password CLI](https://developer.1password.com/docs/cli/get-started/) (`op`). Locally, turn on the 1Password desktop app's CLI integration. In CI, set `OP_SERVICE_ACCOUNT_TOKEN`.
+You need Node 22.12 or later (commander, which parses the command line, requires it) and the [1Password CLI](https://developer.1password.com/docs/cli/get-started/) (`op`). Locally, turn on the 1Password desktop app's CLI integration. In CI, set `OP_SERVICE_ACCOUNT_TOKEN`.
 
 Run every command from the root of your repository.
 

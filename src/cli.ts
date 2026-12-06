@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-import { Command } from 'commander'
 import { resolve } from 'node:path'
+import { LegacyCommand } from './commander-compat.js'
 import { loadManifest, parseRotationConfig, readRotationConfig } from './manifest.js'
 import { reconcileOidcClients, type OidcReconcileResult } from './reconcile-oidc.js'
 import { reconcileGitHubSecrets, defaultReadOpField as readOpField, type GitHubReconcileResult } from './reconcile-github.js'
@@ -289,9 +289,13 @@ function printRender(result: RenderResult, outPath?: string): void {
 
 const ENV_ARGUMENT = 'Environment: production, preview, or another name rotation.yaml uses (in a secret\'s `environments` or a database\'s `neon.branches`)'
 
-const program = new Command()
+// LegacyCommand parses and prints as commander 11 did; see commander-compat.ts.
+// allowExcessArguments() comes before any command is added: each inherits it
+// when it is created.
+const program = new LegacyCommand()
   .name('environment-manager')
   .description('Declarative environment variable sync, secret rotation, and verification')
+  .allowExcessArguments()
   .version(packageVersion())
   .addHelpText('after', `
 Examples:

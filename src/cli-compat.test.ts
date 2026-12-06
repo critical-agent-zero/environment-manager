@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { LegacyWidthHelp } from './commander-compat.js'
 
 // Commander 13 to 15 changed how a command line is parsed and how help is
 // wrapped. src/commander-compat.ts keeps what commander 11 did; these pin it,
@@ -110,6 +111,19 @@ describe('the command line parses as it did with commander 11', () => {
       expect(stdout).toContain('  --skip-sync       Skip the automatic reconcile after rotation (default:\n                    false)\n')
       const { stdout: status } = run('schedule', 'status', '--help')
       expect(status).toContain('rotation.yaml or the schedule\'s copy of it changed since install, and recent\nlog lines\n')
+    })
+
+    it('wraps one column short of a terminal\'s width, and at 79 for a terminal of 0 columns', () => {
+      // Commander 11 took a width of 0 for 80, so wrapped at 79; commander 15 wraps nothing at 0.
+      const widthFor = (columns: number | undefined): number | undefined => {
+        const help = new LegacyWidthHelp()
+        help.prepareContext({ helpWidth: columns })
+        return help.helpWidth
+      }
+      expect(widthFor(0)).toBe(79)
+      expect(widthFor(undefined)).toBe(79)
+      expect(widthFor(40)).toBe(39)
+      expect(widthFor(120)).toBe(119)
     })
 
     it('is not shown for a missing argument: one error line on stderr', () => {

@@ -57,6 +57,11 @@ export class LegacyCommand extends Command {
  * a text unwrapped when it had fewer than 40 columns for it; commander 15 uses
  * the whole width, and needs 40 columns once that one is taken off. One column
  * less, and a minimum of 39, wrap where commander 11 did, at any width.
+ *
+ * A terminal that reports 0 columns (a pseudo-terminal nobody sized, as in
+ * some containers and CI runners) got 80 from commander 11, which read the
+ * width with `||`; commander 15 reads it with `??`, keeps the 0 and wraps
+ * nothing. `||` here puts back the 80.
  */
 export class LegacyWidthHelp extends Help {
   constructor() {
@@ -66,6 +71,6 @@ export class LegacyWidthHelp extends Help {
 
   override prepareContext(contextOptions: { error?: boolean; helpWidth?: number; outputHasColors?: boolean }): void {
     super.prepareContext(contextOptions)
-    this.helpWidth = (this.helpWidth ?? 80) - 1
+    this.helpWidth = (this.helpWidth || 80) - 1
   }
 }
